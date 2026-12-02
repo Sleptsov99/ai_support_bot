@@ -1,0 +1,181 @@
+{
+  "_source": "Google Sheet 'Методы по гео' (deposit methods): EG, TZ, ZM, GH, CI, NG, CD, AR. GEOs marked \"draft\": true are NOT in the sheet yet (retest 26.11 п.8): typical methods of the country, to be confirmed or corrected by the payments team. Withdrawal buttons use the same list until a separate withdrawal list is given.",
+  "geo": {
+    "EG": {
+      "name": "Egypt",
+      "deposit": [
+        "Vodafone Cash",
+        "Etisalat Cash",
+        "Orange Cash",
+        "InstaPay",
+        "Crypto"
+      ]
+    },
+    "TZ": {
+      "name": "Tanzania",
+      "deposit": [
+        "Airtel Money",
+        "HaloPesa",
+        "Tigo Pesa (Yas)",
+        "M-Pesa (Vodacom)",
+        "Crypto"
+      ]
+    },
+    "ZM": {
+      "name": "Zambia",
+      "deposit": [
+        "MTN",
+        "Airtel",
+        "Zamtel",
+        "Crypto"
+      ]
+    },
+    "GH": {
+      "name": "Ghana",
+      "deposit": [
+        "MTN MoMo",
+        "Vodafone Cash",
+        "AirtelTigo",
+        "Crypto"
+      ]
+    },
+    "CI": {
+      "name": "Côte d’Ivoire",
+      "deposit": [
+        "Wave",
+        "MTN",
+        "Orange",
+        "Crypto"
+      ]
+    },
+    "NG": {
+      "name": "Nigeria",
+      "deposit": [
+        "OPay",
+        "PalmPay",
+        "Bank Transfer",
+        "Crypto"
+      ]
+    },
+    "CD": {
+      "name": "DR Congo",
+      "deposit": [
+        "Airtel Money",
+        "Orange Money",
+        "M-Pesa (Vodacom)",
+        "Crypto"
+      ]
+    },
+    "AR": {
+      "name": "Argentina",
+      "deposit": [
+        "Mercado Pago",
+        "Bank Transfer (CBU/CVU)",
+        "Lemon Cash",
+        "Naranja X",
+        "Ualá",
+        "Prex",
+        "Brubank",
+        "Crypto"
+      ]
+    },
+    "KE": {
+      "name": "Kenya",
+      "draft": true,
+      "deposit": [
+        "M-Pesa",
+        "Airtel Money",
+        "Crypto"
+      ]
+    },
+    "KG": {
+      "name": "Kyrgyzstan",
+      "draft": true,
+      "deposit": [
+        "MBank",
+        "O!Dengi",
+        "Bank card",
+        "Crypto"
+      ]
+    },
+    "ET": {
+      "name": "Ethiopia",
+      "draft": true,
+      "deposit": [
+        "telebirr",
+        "CBE Birr",
+        "M-Pesa",
+        "Crypto"
+      ]
+    },
+    "JO": {
+      "name": "Jordan",
+      "draft": true,
+      "deposit": [
+        "CliQ",
+        "Zain Cash",
+        "Orange Money",
+        "Bank card",
+        "Crypto"
+      ]
+    },
+    "LR": {
+      "name": "Liberia",
+      "draft": true,
+      "deposit": [
+        "Orange Money",
+        "MTN MoMo",
+        "Crypto"
+      ]
+    },
+    "ZA": {
+      "name": "South Africa",
+      "draft": true,
+      "deposit": [
+        "Ozow",
+        "Bank card",
+        "EFT",
+        "Crypto"
+      ]
+    },
+    "TR": {
+      "name": "Turkey",
+      "draft": true,
+      "deposit": [
+        "Papara",
+        "Havale/EFT",
+        "Bank card",
+        "Crypto"
+      ]
+    },
+    "AZ": {
+      "name": "Azerbaijan",
+      "draft": true,
+      "deposit": [
+        "Bank card",
+        "m10",
+        "eManat",
+        "Crypto"
+      ]
+    },
+    "SA": {
+      "name": "Saudi Arabia",
+      "draft": true,
+      "deposit": [
+        "STC Pay",
+        "Bank card",
+        "Bank transfer",
+        "Crypto"
+      ]
+    },
+    "CG": {
+      "name": "Republic of the Congo",
+      "draft": true,
+      "deposit": [
+        "MTN MoMo",
+        "Airtel Money",
+        "Crypto"
+      ]
+    }
+  }
+}

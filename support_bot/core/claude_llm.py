@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
+from ..monitoring import record_llm
 from .actions import Option
 from .language import SUPPORTED_LANGUAGES
 from .llm import Analysis, AnalyzeRequest, Composed, ComposeRequest
@@ -34,7 +36,8 @@ class LLMUnavailable(RuntimeError):
     pass
 
 
-PAYMENT_FIELDS = ("method", "receipt", "amount", "paid_at", "sender", "recipient")
+PAYMENT_FIELDS = ("method", "amount", "paid_at", "wallet", "receipt")
+WHEN_FIELDS = {"date": "string", "days_ago": "number", "weekday": "string", "time": "string", "part_of_day": "string"}
 
 
 def _nullable(t: str) -> dict:
@@ -52,6 +55,13 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
         "understood": {"type": "boolean"},
         "wants_operator": {"type": "boolean"},
         "payment_issue": {"type": ["string", "null"], "enum": ["deposit", "withdrawal", None]},
+        "payment_unclear": {"type": "boolean"},
+        "payment_when": {"anyOf": [{
+            "type": "object",
+            "properties": {k: _nullable(t) for k, t in WHEN_FIELDS.items()},
+            "required": list(WHEN_FIELDS),
+            "additionalProperties": False,
+        }, {"type": "null"}]},
         "wait_hours": _nullable("number"),
         "wait_hours_max": _nullable("number"),
         "confirmation": {"type": ["string", "null"], "enum": ["yes", "no", None]},
@@ -61,6 +71,13 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
         "off_topic": {"type": "boolean"},
         "noise": {"type": "boolean"},
         "risk": {"type": ["string", "null"], "enum": ["gambling_harm", "self_harm", "minor", None]},
+        "chasing_losses": {"type": "boolean"},
+        "account_closing": {"type": "boolean"},
+        "asks_methods": {"type": "boolean"},
+        "user_local_time": _nullable("string"),
+        "zone_disputed": {"type": "boolean"},
+        "greeting": {"type": "boolean"},
+        "account_number": _nullable("string"),
         "media_understood": {"type": "boolean"},
         "payment_details": {
             "type": "object",
@@ -127,6 +144,7 @@ class _Claude:
             output_config["effort"] = self.cfg.effort
         kwargs: dict[str, Any] = dict(model=model, max_tokens=self.cfg.max_tokens, system=system, messages=messages,
                                       output_config=output_config)
+        started = time.monotonic()
         try:
             if self.cfg.fallbacks:
                 resp = await self.client.beta.messages.create(
@@ -134,8 +152,15 @@ class _Claude:
             else:
                 resp = await self.client.messages.create(**kwargs)
         except Exception as exc:  # network, rate limit, overload: the engine has fallbacks
+            record_llm(model, (time.monotonic() - started) * 1000, error=f"{type(exc).__name__}: {exc}")
             raise LLMUnavailable(str(exc)) from exc
         usage = getattr(resp, "usage", None)
+        cached = getattr(usage, "cache_read_input_tokens", None) or 0
+        record_llm(model, (time.monotonic() - started) * 1000,
+                   tokens_in=((getattr(usage, "input_tokens", None) or 0) + cached
+                              + (getattr(usage, "cache_creation_input_tokens", None) or 0)) if usage else None,
+                   tokens_cached=cached, tokens_out=getattr(usage, "output_tokens", None) if usage else None,
+                   error=resp.stop_reason if resp.stop_reason in ("refusal", "max_tokens") else None)
         if usage is not None:
             log.debug("claude %s: in=%s cache_read=%s cache_write=%s out=%s", model,
                       getattr(usage, "input_tokens", None), getattr(usage, "cache_read_input_tokens", None),
@@ -156,10 +181,46 @@ class _Claude:
 _NULLISH = {"", "null", "none", "n/a", "unknown"}
 
 
+def _to_when(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    when: dict[str, Any] = {}
+    for k, t in WHEN_FIELDS.items():
+        v = value.get(k)
+        if v is None or str(v).strip().lower() in _NULLISH:
+            continue
+        if t == "number":
+            try:
+                v = int(float(str(v).replace(",", ".")))
+            except ValueError:
+                continue
+        else:
+            v = str(v).strip().lower() if k in ("weekday", "part_of_day") else str(v).strip()
+        when[k] = v
+    return when or None
+
+
+def _items(data: dict, originals: list[str]) -> list[str]:
+    """Translated items, or the originals if the model returned another count / empty or non-text items."""
+    items = data.get("items")
+    if not isinstance(items, list) or len(items) != len(originals):
+        return list(originals)
+    return [x.strip() if isinstance(x, str) and x.strip() else o for x, o in zip(items, originals)]
+
+
 def _to_analysis(data: dict) -> Analysis:
+    try:
+        return _parse_analysis(data)
+    except Exception as exc:  # noqa: BLE001 - a malformed answer must not break the turn
+        log.warning("analysis JSON not usable (%s): neutral analysis", exc)
+        return Analysis(language=None, language_confident=False, signal=None, understood=True)
+
+
+def _parse_analysis(data: dict) -> Analysis:
     """Validate the model's JSON (providers without strict schemas may send "Deposit", "null", "2", ...)."""
     props = ANALYSIS_SCHEMA["properties"]
     raw_details = data.get("payment_details") or {}
+    raw_details = raw_details if isinstance(raw_details, dict) else {}
     details = {k: str(v).strip() for k, v in raw_details.items()
                if k in PAYMENT_FIELDS and v is not None and str(v).strip().lower() not in _NULLISH}
     out: dict[str, Any] = {}
@@ -167,6 +228,9 @@ def _to_analysis(data: dict) -> Analysis:
         if key == "payment_details" or key not in data:
             continue
         value = data[key]
+        if key == "payment_when":
+            out[key] = _to_when(value)
+            continue
         types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
         if isinstance(value, str) and value.strip().lower() in _NULLISH and "null" in types:
             value = None
@@ -183,6 +247,8 @@ def _to_analysis(data: dict) -> Analysis:
                 value = None
         elif key in ("language", "category") and isinstance(value, str):
             value = value.strip().lower() or None
+        elif "string" in types and value is not None and not isinstance(value, str):
+            value = str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
         out[key] = value
     if "signal" in out and out["signal"] is None:
         out.pop("signal")
@@ -213,9 +279,17 @@ class ClaudeLLM(_Claude):
             history, current = history[:-1], history[-1].text
         msgs = history_messages(history, current)
         data = await self._json(self.cfg.compose_model, self._system(compose_instructions(req)), msgs, COMPOSE_SCHEMA)
-        labels = [o.strip()[:60] for o in data.get("options", []) if o and o.strip()][:4]  # > 20 chars -> rows
+        raw = data.get("options") or []
+        raw = raw if isinstance(raw, list) else []
+        labels = [o.strip()[:60] for o in raw if isinstance(o, str) and o.strip()][:4]  # > 20 chars -> rows
         options = tuple(Option(f"free:{i}", lbl) for i, lbl in enumerate(labels))
-        return Composed(data["text"].strip(), data.get("result", "Full"), options)
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise LLMUnavailable("compose: no text")  # the engine answers with its fallback
+        # JSON mode (DeepSeek) does not enforce the enum: "full" / "partial" would fail Consultant's validation
+        result = {r.lower(): r for r in ("Full", "Partial", "NotFound")}.get(str(data.get("result", "")).strip().lower(),
+                                                                            "Partial")
+        return Composed(text.strip(), result, options)
 
     async def localize(self, labels: list[str], language: str) -> list[str]:
         if not labels:
@@ -228,8 +302,7 @@ class ClaudeLLM(_Claude):
                                     [{"role": "user", "content": prompt}], LABELS_SCHEMA)
         except LLMUnavailable:
             return list(labels)
-        items = data.get("items", [])
-        return items if len(items) == len(labels) else list(labels)
+        return _items(data, labels)
 
 
 class ClaudeTranslator(_Claude):
@@ -257,7 +330,8 @@ class ClaudeTranslator(_Claude):
                                     TO_PIVOT_SCHEMA)
         except LLMUnavailable:
             return text, None
-        return data.get("text") or text, data.get("language")
+        out, lang = data.get("text"), data.get("language")
+        return (out if isinstance(out, str) and out.strip() else text), (lang if isinstance(lang, str) else None)
 
     async def from_pivot(self, texts: list[str], pivot: str, target: str) -> list[str]:
         src = SUPPORTED_LANGUAGES.get(pivot, pivot)
@@ -271,5 +345,4 @@ class ClaudeTranslator(_Claude):
                                     LABELS_SCHEMA)
         except LLMUnavailable:
             return list(texts)
-        items = data.get("items", [])
-        return items if len(items) == len(texts) else list(texts)
+        return _items(data, texts)

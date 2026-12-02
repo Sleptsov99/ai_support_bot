@@ -20,8 +20,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-_NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,:]\d+)*)(?![\w])")
+_NUMBER = re.compile(r"(?<![\w.*])(\d+(?:[.,:]\d+)*)(?![\w])")
 _URL = re.compile(r"https?://\S+|www\.\S+|\b[\w-]+\.(?:com|bet|net|org|io)\b", re.I)
+_CUR = (r"(?:\$|€|£|₦|₺|₽|E£|GH₵|(?<![^\W\d_])(?:usd|usdt|eur|egp|le|ngn|kes|ksh|tzs|zmw|ghs|xof|cfa|fcfa|cdf|"
+        r"ars|kgs|etb|zar|try|tl|azn|sar|jod|rub|руб|сом|грн|тенге|ман|долл\w*|dollars?|pounds?|euros?|"
+        r"جنيه|ريال|دولار)(?![^\W\d_]))")
+_MONEY = re.compile(rf"{_CUR}\s?(?P<a>\d+(?:[.,]\d+)?)(?![\w.])|(?<![\w.*])(?P<b>\d+(?:[.,]\d+)?)\s?{_CUR}", re.I)
 SMALL_NUMBERS = {str(i) for i in range(0, 11)}  # list numbering, "1 click", "2 minutes"... always allowed
 
 FORBIDDEN = [
@@ -36,6 +40,35 @@ FALSE_CLAIMS = [
     r"(платеж|платёж|депозит|вывод) (уже )?(одобрен|подтвержден|в пути)",
     r"гарантир", r"точно выиграете",
 ]
+# Test review п.4: "I'll connect you", "OK, I'll do it" in reply to "call an operator" without a hand-off.
+HANDOFF_PROMISES = [
+    r"\b(i'?ll|i will|let me|i'?m going to|going to) (now )?(connect|transfer|pass|forward|put) you",
+    r"\b(connect|transfer)(ing)? you (to|with)", r"\bpass(ing)? (you|your (request|case|chat)) (on |over )?to",
+    r"соедин(ю|яю)", r"переда(м|ю|ла|л)\s+(ваш|вас|обращ|диалог|запрос|чат)", r"переключ(у|аю)",
+    r"подключ(у|аю|ится|ается)\s+(оператор|специалист|коллег|сотрудник)", r"позову\s+(оператор|специалист)",
+    r"سأحول|سأوصل|سأقوم بتحويل|سيتم تحويل|أحولك|سأنقل|سيتواصل معك (أحد|زميل|موظف)",
+    r"vous (transférer|mettre en relation)|je vous (transf[eè]re|mets en relation)",
+    r"te (transfiero|comunico|paso con)|voy a (transferir|pasar)",
+    r"aktar(ıyorum|acağım)|bağl(ıyorum|ayacağım)",
+]
+_HANDOFF = [re.compile(p, re.I) for p in HANDOFF_PROMISES]
+
+
+# Retest п.11: "I can't connect you to an operator, but I can help" is not a promise. Without this the draft
+# failed the check twice and the user got the canned "Could you tell me more?".
+_NEGATION = re.compile(r"(can'?t|cannot|can not|won'?t|unable|not able|not|don'?t|no need to|не могу|не буду|не "
+                       r"нужно|нет возможности|لا أستطيع|لا يمكنني|لن|لا|ne peux pas|ne vais pas|no puedo|no voy a|"
+                       r"edemem|yapamam)\W+(\w+\W+){0,3}$", re.I)
+
+
+def promises_handoff(text: str) -> bool:
+    for rx in _HANDOFF:
+        for m in rx.finditer(text):
+            if not _NEGATION.search(text[max(0, m.start() - 40):m.start()]):
+                return True
+    return False
+
+
 _FORBIDDEN = [re.compile(p, re.I) for p in FORBIDDEN]
 _FALSE = [re.compile(p, re.I) for p in FALSE_CLAIMS]
 
@@ -82,6 +115,12 @@ def check_reply(reply: str, *, sources: list[str]) -> GuardResult:
         n = _norm(m)
         if n not in allowed:
             problems.append(f"number '{m}' is not in the sources")
+    # A small number is fine as "2 minutes", but not as an amount: "the screenshot shows 2 $" was invented
+    named = set().union(*(numbers_in(x) for x in sources)) if sources else set()
+    for m in _MONEY.finditer(reply):
+        num = m.group("a") or m.group("b")
+        if _norm(num) in SMALL_NUMBERS and _norm(num) not in named and f"amount '{num}'" not in " ".join(problems):
+            problems.append(f"amount '{m.group(0).strip()}' is not in the sources")
     src_low = src.lower()
     for url in _URL.findall(reply):
         if url.lower().rstrip(".,)") not in src_low:

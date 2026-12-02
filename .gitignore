@@ -6,6 +6,7 @@ venv/
 .pytest_cache/
 *.egg-info/
 build/
+models/
 dist/
 
 # Secrets and local config
