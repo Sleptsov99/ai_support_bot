@@ -23,6 +23,10 @@ from typing import Protocol
 from .llm import Turn
 from .personas import Persona
 
+def own_key(text: str) -> str:
+    return " ".join((text or "").split())[:200]
+
+
 UNKNOWN_ISSUE = "unknown"  # unrecognized requests are one "problem" for the cycle (ТЗ 14.3, row 1)
 
 
@@ -37,6 +41,13 @@ class PaymentCase:
     details: dict[str, str] = field(default_factory=dict)  # method / amount / paid_at ... for the L1 card
     details_asked: list[str] = field(default_factory=list)
     pushback: int = 0  # "I already sent everything!" while we collect details
+    unanswered: int = 0  # messages in a row that do not answer "how long ago?" (3 -> L1, test review п.2)
+    receipt_asks: int = 0  # the receipt / request screenshot was asked this many times (asked again once)
+    method_clarified: bool = False  # the method in the user's words did not match the GEO list: asked with buttons
+    when: dict = field(default_factory=dict)  # what the user said about the day ("yesterday"), for "at 9 am" next
+    receipt_when: dict = field(default_factory=dict)  # date / time read on the receipt (retest 30.11 п.6)
+    receipt_fields: dict = field(default_factory=dict)  # what the counted receipt shows (masked), for the checks
+    mismatch_noted: bool = False  # the receipt differs from the player's words: noted for L1 and asked once
 
 
 @dataclass
@@ -72,13 +83,15 @@ class Dialogue:
     chat_language_set: str | None = None  # last language sent via ChangeChatLanguage
     country: str | None = None
     timezone: str | None = None  # IANA, from geo.timezone
+    utc_offset_minutes: int | None = None  # from the user's "у меня сейчас 10 утра": wins over any guess
+    zone_guess_rejected: bool = False  # "я в другой стране": the zone of the country is not theirs
     channel: str | None = None
     client_id: str | None = None
     history: list[Turn] = field(default_factory=list)
     issues: dict[str, Issue] = field(default_factory=dict)
     current: str | None = None  # key of the problem we are working on
     payment: PaymentCase | None = None
-    awaiting: str | None = None  # "wait_time" | "confirmation" | "payment_details" | None
+    awaiting: str | None = None  # "wait_time" | "confirmation" | "payment_details" | "payment_kind" | None
     awaiting_since: float | None = None  # monotonic time when the bot asked (silence timer)
     offered: dict[str, str] = field(default_factory=dict)  # free-form buttons of the last answer: id -> label
     noise_count: int = 0
@@ -90,6 +103,14 @@ class Dialogue:
     closed: bool = False
     escalation_reason: str | None = None
     last_signal: str | None = None  # for logs / the demo panel
+    account_number: str | None = None  # the user sent their account / ID number
+    unknown_prompts: int = 0  # times the bot asked "what is your question?" without a topic (button ladder)
+    payment_kind_asked: bool = False  # "failed with an error, or charged but not credited?" was asked (retest п.6)
+    payment_kinds_asked: list[str] = field(default_factory=list)  # ...asked for these kinds (deposit / withdrawal)
+    sent_texts: list[str] = field(default_factory=list)  # what the user actually got (after translation)
+    pending_wait: dict = field(default_factory=dict)  # time said with "my deposit failed 3 h ago", kept for "charged"
+    last_receipt: dict | None = None  # the receipt the server read last (kind, masked fields), for the payment case
+    last_play: str | None = None  # retest 2.12: the fixed answer of the last turn (withdrawal conditions, bonus)
 
     @property
     def active(self) -> bool:
@@ -105,6 +126,10 @@ class Dialogue:
     def switch_issue(self, key: str) -> Issue:
         self.current = key
         return self.issues.setdefault(key, Issue(key=key))
+
+    def remember_sent(self, text: str) -> None:
+        """Our own message as Consultant shows it: not mistaken for a live operator in the chat history."""
+        self.sent_texts = [*self.sent_texts[-49:], own_key(text)]
 
     def bot_texts(self, n: int = 5) -> tuple[str, ...]:
         return tuple(t.text for t in self.history if t.role == "bot")[-n:]

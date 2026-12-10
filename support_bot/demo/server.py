@@ -10,6 +10,7 @@ No network, no API keys: DemoLLM + demo knowledge base.
 """
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import os
@@ -22,7 +23,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from ..app import build_app, build_engine, llm_provider
+from ..app import attach_media_reader, build_app, build_engine, llm_provider
 from ..consultant.client import ChatForbidden
 from ..consultant.models import InvokeOperator, Reaction, parse_event
 from ..core.catalog import BY_KEY, EscalationGroup
@@ -42,6 +43,10 @@ class RecordingConsultant:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
         self.closed: set[str] = set()
+        self.uploads: dict[str, bytes] = {}  # demo uploads, kept in memory (last 200)
+
+    async def get_media_bytes(self, media_id: str) -> bytes | None:
+        return self.uploads.get(media_id)
 
     async def send(self, reaction: Reaction) -> None:
         payload = reaction.to_payload()
@@ -87,13 +92,17 @@ class ChatMessage(NewChat):
     text: str | None = None
     variant_id: str | None = None
     with_file: bool = False
+    file_b64: str | None = None
+    file_name: str | None = None
+    file_mime: str | None = None  # image/jpeg (shrunk in the browser), application/pdf, Word
 
 
 class ChatRef(BaseModel):
     chat_id: str
 
 
-def create_demo_app(seed: int | None = None) -> FastAPI:
+def create_demo_app(seed: int | None = None, debounce: float | None = None,
+                    fragment_debounce: float | None = None) -> FastAPI:
     kb, ru_answers = load_demo_kb()
     store = InMemoryStore()
     personas = PersonaRegistry.from_file(rng=random.Random(seed))
@@ -104,17 +113,31 @@ def create_demo_app(seed: int | None = None) -> FastAPI:
     else:
         engine = Engine(DemoLLM(ru_answers), kb, personas, store, EngineConfig())
     consultant = RecordingConsultant()
-    dispatcher = Dispatcher(engine, consultant, debounce_seconds=0)
+    if llm_provider() != "fake":
+        attach_media_reader(engine, consultant)  # uploaded screenshots are read on this server only
+    # Retest п.5: the demo glues messages like the production service ("help me" + "hi" -> one answer).
+    # With the keyword stub there is no model latency to hide, so it answers at once unless asked otherwise.
+    real = llm_provider() != "fake"
+    if debounce is None:
+        debounce = float(os.environ.get("DEBOUNCE_SECONDS", "2.0")) if real else 0.0
+    if fragment_debounce is None:
+        fragment_debounce = float(os.environ.get("FRAGMENT_DEBOUNCE_SECONDS", "5.0")) if real else debounce
+    dispatcher = Dispatcher(engine, consultant, debounce_seconds=debounce, fragment_debounce_seconds=fragment_debounce)
     app = build_app(dispatcher)  # /webhook works too, against the recording Consultant
     msg_ids = itertools.count(1)
+    returned: dict[str, int] = {}  # chat -> how many of its reactions were already returned to the page
 
     async def deliver(event: dict, chat_id: str | None) -> dict:
         before = len(consultant.sent)
         dispatcher.submit(parse_event(event))
-        await dispatcher.drain()
-        new = consultant.sent[before:]
-        if chat_id:
-            new = [r for r in new if r.get("chatId") in (chat_id, None)]
+        await dispatcher.drain(chat=chat_id)
+        if not chat_id:
+            return {"event": event, "reactions": consultant.sent[before:], "state": None}
+        # Several requests of one chat may wait for the same glued answer: it is returned once, to the request
+        # that wakes up first (the page appends it at the end of the chat); the others get nothing new.
+        mine = [r for r in consultant.sent if r.get("chatId") == chat_id]
+        new = mine[returned.get(chat_id, 0):]
+        returned[chat_id] = len(mine)
         return {"event": event, "reactions": new, "state": await state_of(chat_id)}
 
     async def state_of(chat_id: str | None) -> dict | None:
@@ -169,8 +192,21 @@ def create_demo_app(seed: int | None = None) -> FastAPI:
         if m.variant_id:
             ev["command"] = {"$type": "SelectVariantCommand", "variantId": m.variant_id}
         if m.with_file:
-            ev["medias"] = [{"$type": "MediaDocument", "id": uuid.uuid4().hex, "mimeType": "image/jpeg", "size": 48213,
-                             "attributes": [{"$type": "DocumentAttributeFileName", "name": "screenshot.jpg"}]}]
+            media_id, size = uuid.uuid4().hex, 48213
+            if m.file_b64:
+                try:
+                    data = base64.b64decode(m.file_b64, validate=True)
+                except ValueError:
+                    data = b""
+                if data and len(data) <= 8 * 1024 * 1024:
+                    consultant.uploads[media_id] = data
+                    size = len(data)
+                    while len(consultant.uploads) > 200:
+                        consultant.uploads.pop(next(iter(consultant.uploads)))
+            mime = (m.file_mime or "image/jpeg").lower()[:120]
+            ev["medias"] = [{"$type": "MediaDocument", "id": media_id, "mimeType": mime, "size": size,
+                             "attributes": [{"$type": "DocumentAttributeFileName",
+                                             "name": (m.file_name or "screenshot.jpg")[:100]}]}]
         return ev
 
     @app.get("/", include_in_schema=False)

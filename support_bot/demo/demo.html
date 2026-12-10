@@ -70,7 +70,8 @@
     <div class="w-head"><div class="ava">A</div><div><div class="t">AvaBet Support</div><div class="s" id="headSub">AI Support Bot</div></div></div>
     <div class="msgs" id="msgs"></div>
     <form class="composer" id="composer">
-      <button type="button" class="ghost" id="fileBtn" title="Отправить скриншот">📎</button>
+      <button type="button" class="ghost" id="fileBtn" title="Отправить скриншот, PDF или Word">📎</button>
+      <input type="file" id="fileInput" accept="image/*,.heic,.heif,application/pdf,.pdf,.docx,.doc,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
       <input id="text" placeholder="Напишите сообщение…" autocomplete="off">
       <button id="sendBtn">➤</button>
     </form>
@@ -88,7 +89,7 @@
             <option value="GH">Гана (GH)</option><option value="">не передано</option>
           </select></label>
         <label>Язык интерфейса
-          <select id="lang"><option value="ru">ru</option><option value="en">en</option><option value="ar">ar</option><option value="ky">ky</option><option value="">не передан</option></select></label>
+          <select id="lang"><option value="ar">ar</option><option value="en">en</option><option value="fr">fr</option><option value="es">es</option><option value="tr">tr</option><option value="az">az</option><option value="ky">ky</option><option value="sw">sw</option><option value="am">am</option><option value="ru">ru</option><option value="">не передан</option></select></label>
         <label>Устройство
           <select id="channel"><option>App_Android</option><option>WebMobi</option><option>Web</option><option>App_iOs</option></select></label>
       </div>
@@ -108,7 +109,6 @@
       <h2>Обмен с Consultant (webhook ⇄ /messages)</h2>
       <div class="log" id="log"></div>
     </div>
-    <div class="banner">Демо: LLM-заглушка (шаблонные тексты, ключевые слова вместо понимания) и тестовая база знаний из 7 ответов. Логика движка (персоны, язык, счетчики неудач по проблемам, сбор данных по платежу, порядок реакций) настоящая. С ключом ANTHROPIC_API_KEY и LLM_PROVIDER=claude демо работает на Claude.</div>
   </section>
 </div>
 
@@ -125,6 +125,10 @@ async function api(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   return r.json();
 }
+// Typical interface language for the country; the bot still answers in the language the client writes in.
+const GEO_LANG = {EG:"ar", NG:"en", KE:"en", KG:"ky", TR:"tr", AZ:"az", SA:"ar", AR:"es", ZA:"en", GH:"en"};
+function syncLang() { const l = GEO_LANG[$("geo").value]; if (l) $("lang").value = l; }
+$("geo").addEventListener("change", syncLang); syncLang();
 function client() { return { geo: $("geo").value || null, language: $("lang").value || null, channel: $("channel").value }; }
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -191,7 +195,14 @@ async function send(payload) {
   if (!chatId || locked) return;
   if (payload.text || payload.with_file) {
     const row = el("div", "row user");
-    row.appendChild(el("div", "bubble", payload.with_file ? "📎 screenshot.jpg" + (payload.text ? "\n" + payload.text : "") : payload.text));
+    const bubble = el("div", "bubble", payload.with_file ? "📎 " + (payload.file_name || "screenshot.jpg") + (payload.text ? "\n" + payload.text : "") : payload.text);
+    if (payload.file_b64 && (payload.file_mime || "image/jpeg").startsWith("image/") && payload.file_mime !== "image/heic") {
+      const img = document.createElement("img");
+      img.src = "data:image/jpeg;base64," + payload.file_b64;
+      img.style.cssText = "display:block;max-width:180px;max-height:180px;margin-top:6px;border-radius:6px";
+      bubble.appendChild(img);
+    }
+    row.appendChild(bubble);
     add(row);
   }
   const typing = el("div", "typing", "печатает…"); add(typing);
@@ -201,7 +212,42 @@ async function send(payload) {
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); const t = $("text").value.trim(); if (!t) return; $("text").value = ""; send({ text: t }); };
-$("fileBtn").onclick = () => send({ with_file: true });
+$("fileBtn").onclick = () => $("fileInput").click();
+// A picture is shrunk in the browser (<= 1600 px, JPEG); PDF / Word go as they are (<= 8 MB).
+// Everything is read on the server only (OCR / local model), the external model gets a masked description.
+const DOC_TYPES = { pdf: "application/pdf", doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+$("fileInput").onchange = async () => {
+  const f = $("fileInput").files[0]; $("fileInput").value = "";
+  if (!f) return;
+  const t = $("text").value.trim(); $("text").value = "";
+  const extra = t ? { text: t } : {};
+  const docMime = DOC_TYPES[(f.name.split(".").pop() || "").toLowerCase()];
+  try {
+    if (docMime) {
+      if (f.size > 8 * 1024 * 1024) { add(el("div", "typing", "Файл больше 8 МБ, не отправлен")); return; }
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      send({ with_file: true, file_b64: btoa(bin), file_name: f.name, file_mime: docMime, ...extra });
+      return;
+    }
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (ext === "heic" || ext === "heif" || /image\/hei[cf]/.test(f.type)) {
+      // retest 30.11 п.5: browsers cannot draw HEIC, the server decodes it (pillow-heif)
+      if (f.size > 8 * 1024 * 1024) { add(el("div", "typing", "Файл больше 8 МБ, не отправлен")); return; }
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      send({ with_file: true, file_b64: btoa(bin), file_name: f.name, file_mime: "image/heic", ...extra });
+      return;
+    }
+    const bmp = await createImageBitmap(f);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const b64 = c.toDataURL("image/jpeg", 0.85).split(",")[1];
+    send({ with_file: true, file_b64: b64, file_name: f.name, file_mime: "image/jpeg", ...extra });
+  } catch (e) { send({ with_file: true, file_name: f.name, ...extra }); }
+};
 $("newBtn").onclick = async () => {
   $("msgs").innerHTML = ""; $("log").innerHTML = ""; setLocked(false);
   const res = await api("/demo/api/new", client()); chatId = res.chat_id; handle(res); $("text").focus();

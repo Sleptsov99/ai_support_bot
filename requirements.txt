@@ -5,3 +5,9 @@ uvicorn>=0.29
 pytest>=8
 pytest-asyncio>=0.23
 anthropic>=2.10
+redis>=5
+# PDF attachments: text layer + rendering of scanned pages, read on this server only
+pypdfium2>=4.30
+pillow>=10
+# HEIC photos from iPhones (retest 30.11 п.5): decoded to PNG on this server before OCR
+pillow-heif>=0.16

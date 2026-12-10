@@ -39,6 +39,9 @@ def to_incoming(ev: ClientMessage) -> IncomingMessage:
 
 
 def _markup(options: tuple[Option, ...]) -> ChatReplyMarkup | None:
+    # an empty / non-text label from a model would fail Consultant's validation and drop the whole message
+    options = tuple(Option(str(o.id)[:64], str(o.label).strip()) for o in options
+                    if o.label is not None and str(o.label).strip())
     if not options:
         return None
     if all(len(o.label) <= BUTTON_MAX for o in options):

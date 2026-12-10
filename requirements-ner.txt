@@ -1,0 +1,11 @@
+# Local NER for the privacy gateway (CPU, in-process). Without these the bot still works: regex rules only.
+presidio-analyzer>=2.2,<3
+spacy>=3.8,<3.9
+natasha>=1.6
+onnxruntime>=1.17
+tokenizers>=0.15
+numpy>=1.26
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+fr_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/fr_core_news_sm-3.8.0/fr_core_news_sm-3.8.0-py3-none-any.whl
+es_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/es_core_news_sm-3.8.0/es_core_news_sm-3.8.0-py3-none-any.whl
+xx_ent_wiki_sm @ https://github.com/explosion/spacy-models/releases/download/xx_ent_wiki_sm-3.8.0/xx_ent_wiki_sm-3.8.0-py3-none-any.whl
