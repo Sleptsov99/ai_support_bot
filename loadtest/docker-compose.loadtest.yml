@@ -1,0 +1,73 @@
+# A SECOND, test copy of the bot on the same server, for load tests. It does not touch the live bot:
+#   * its own compose project name (-p botload), own containers, network and Redis, no volumes of the live bot;
+#   * port 127.0.0.1:8100 (the live bot is on 8000), not published to the internet;
+#   * no .env: no DeepSeek key and no Consultant token, the model is the fake one (mock-llm), so no money is spent
+#     and no client sees anything;
+#   * CPU and memory limits, so a test cannot starve the live bot (see LT_CPUS / LT_MEM).
+#
+#   docker compose -p botload -f loadtest/docker-compose.loadtest.yml up -d --build
+#   docker compose -p botload -f loadtest/docker-compose.loadtest.yml down -v      # remove everything after the test
+name: botload
+
+services:
+  bot:
+    build:
+      context: ..
+      args:
+        WITH_NER: "1"
+        NER_ONNX_REPO: Xenova/bert-base-multilingual-cased-ner-hrl
+    image: ai_support_bot-loadtest
+    environment:
+      LLM_PROVIDER: deepseek
+      DEEPSEEK_API_KEY: ${LT_DEEPSEEK_KEY:-mock-not-a-real-key}   # real key only for a short paid run, see README
+      DEEPSEEK_BASE_URL: ${LT_LLM_URL:-http://mock-llm:9000}
+      REDIS_URL: redis://redis:6379/0
+      # same glueing pauses as the live bot, so the times are what a client sees
+      DEBOUNCE_SECONDS: "2.0"
+      FRAGMENT_DEBOUNCE_SECONDS: "5.0"
+      OCR_CONCURRENCY: ${LT_OCR_CONCURRENCY:-2}
+      LOG_LEVEL: WARNING
+    depends_on:
+      redis: {condition: service_healthy}
+      mock-llm: {condition: service_started}
+    ports:
+      - "127.0.0.1:${LT_PORT:-8100}:8000"
+    cpus: ${LT_CPUS:-2}
+    mem_limit: ${LT_MEM:-3g}
+
+  mock-llm:
+    image: ai_support_bot-loadtest
+    command: ["python", "loadtest/mock_llm.py", "--host", "0.0.0.0", "--port", "9000"]
+    volumes:
+      - ./mock_llm.py:/app/loadtest/mock_llm.py:ro
+    environment:
+      MOCK_ANALYZE_MS: ${MOCK_ANALYZE_MS:-2000}
+      MOCK_COMPOSE_MS: ${MOCK_COMPOSE_MS:-3000}
+      MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
+    ports:
+      - "127.0.0.1:9100:9000"   # GET /stats: calls to the "model"
+    cpus: 0.5
+    mem_limit: 256m
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
+              "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    mem_limit: 300m
+
+  # Load generator. Runs only when asked: docker compose ... run --rm locust ...
+  locust:
+    image: locustio/locust:2.32.4
+    profiles: ["tools"]
+    network_mode: host
+    working_dir: /mnt
+    volumes:
+      - ..:/mnt:ro
+      - ./results:/results
+    entrypoint: ["locust"]
+    cpus: 0.5
