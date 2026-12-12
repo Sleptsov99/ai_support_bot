@@ -7,6 +7,10 @@ REDIS_URL (e.g. redis://redis:6379/0) switches it on; without it everything stay
 * privacy vault: token -> original of masked data, TTL PRIVACY_VAULT_TTL_HOURS (default 48), and the HMAC secret,
   so the same card gets the same token after a restart. Redis runs inside the Docker network without a published
   port: the data stays on this server.
+
+Connections (load test 12.12): redis-py 7+ limits a pool to 100 connections and fails at once with "Too many
+connections" when they are all busy; 100+ chats opened in the same second got HTTP 500. The pool here waits for a
+free connection instead (REDIS_WAIT_SECONDS, default 10) and holds up to REDIS_MAX_CONNECTIONS (default 200).
 """
 from __future__ import annotations
 
@@ -32,7 +36,10 @@ def redis_client(url: str | None = None):
         return None
     import redis.asyncio as redis
 
-    return redis.from_url(url)
+    pool = redis.BlockingConnectionPool.from_url(
+        url, max_connections=int(os.environ.get("REDIS_MAX_CONNECTIONS", "200")),
+        timeout=float(os.environ.get("REDIS_WAIT_SECONDS", "10")))
+    return redis.Redis(connection_pool=pool)
 
 
 def _fill_defaults(obj: Any, seen: set[int] | None = None) -> Any:

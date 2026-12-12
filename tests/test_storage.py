@@ -85,3 +85,16 @@ async def test_engine_warm_up_runs_once_and_survives_errors():
     h.engine.warmups += [broken, ok]
     await h.send(set_chat(), msg("hello"), msg("bonus problem"))
     assert calls == ["ok"] and h.consultant.types().count("BotReplyMessage") == 2
+
+
+def test_redis_pool_waits_instead_of_failing(monkeypatch):
+    """Load test 12.12: 100+ chats in one second hit redis-py's default limit of 100 connections -> HTTP 500."""
+    import redis.asyncio as redis
+
+    from support_bot.storage import redis_client
+
+    monkeypatch.setenv("REDIS_MAX_CONNECTIONS", "300")
+    client = redis_client("redis://127.0.0.1:6399/0")
+    pool = client.connection_pool
+    assert isinstance(pool, redis.BlockingConnectionPool)
+    assert pool.max_connections == 300

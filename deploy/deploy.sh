@@ -9,7 +9,7 @@ SSH="ssh -i $SSH_KEY"
 
 cd "$(dirname "$0")/.."
 rsync -az --delete -e "$SSH" \
-    --exclude .venv --exclude .git --exclude .env --exclude __pycache__ --exclude .pytest_cache \
+    --exclude .venv --exclude .git --exclude loadtest/results --exclude .env --exclude __pycache__ --exclude .pytest_cache \
     ./ "$HOST:$APP_DIR/"
 
 $SSH "$HOST" "cd $APP_DIR && test -f .env || { echo 'No .env on the server: see DEPLOY.md step 4'; exit 1; }

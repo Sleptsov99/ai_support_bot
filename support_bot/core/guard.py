@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 _NUMBER = re.compile(r"(?<![\w.*])(\d+(?:[.,:]\d+)*)(?![\w])")
 _URL = re.compile(r"https?://\S+|www\.\S+|\b[\w-]+\.(?:com|bet|net|org|io)\b", re.I)
@@ -129,13 +130,15 @@ def amounts_not_in(reply: str, sources: list[str]) -> list[str]:
     return out
 
 
-def numbers_in(text: str) -> set[str]:
+@lru_cache(maxsize=512)
+def numbers_in(text: str) -> frozenset[str]:
+    """Cached: the sources are mostly the same long KB sections every turn (load test 12.12: 8% of the CPU)."""
     out: set[str] = set()
     for m in _NUMBER.findall(text):
         n = _norm(m)
         out.add(n)
         out.update(_norm(p) for p in re.split(r"[:.]", n) if p)  # "14:12" also allows "14" and "12"
-    return out
+    return frozenset(out)
 
 
 def check_reply(reply: str, *, sources: list[str]) -> GuardResult:

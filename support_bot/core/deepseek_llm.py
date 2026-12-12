@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from typing import Any
 
@@ -76,7 +77,11 @@ class _DeepSeekTransport:
     def _setup(self, api_key: str, base_url: str, http: httpx.AsyncClient | None, timeout: float) -> None:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
-        self.http = http or httpx.AsyncClient(timeout=timeout)
+        # httpx keeps at most 100 connections by default: with 100+ chats waiting for the model the rest queued in
+        # the bot and the queue itself ate CPU (load test 12.12). LLM_MAX_CONNECTIONS raises the limit.
+        limits = httpx.Limits(max_connections=int(os.environ.get("LLM_MAX_CONNECTIONS", "300")),
+                              max_keepalive_connections=50)
+        self.http = http or httpx.AsyncClient(timeout=timeout, limits=limits)
 
     def _system(self, dynamic: str) -> str:
         return self.prefix + "\n\n" + dynamic

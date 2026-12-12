@@ -41,7 +41,10 @@ class RecordingConsultant:
     """Stands in for Consultant: stores reactions per chat, 403 after InvokeOperator like the real one."""
 
     def __init__(self) -> None:
-        self.sent: list[dict[str, Any]] = []
+        self.sent: list[dict[str, Any]] = []  # last 2000-4000 reactions of all chats (/webhook, tests)
+        self.by_chat: dict[str, list[dict[str, Any]]] = {}  # reactions per chat, last 2000 chats
+        self.returned: dict[str, int] = {}  # chat -> how many of its reactions were already returned to the page
+        self.total = 0  # reactions ever sent
         self.closed: set[str] = set()
         self.uploads: dict[str, bytes] = {}  # demo uploads, kept in memory (last 200)
 
@@ -54,6 +57,16 @@ class RecordingConsultant:
         if chat in self.closed:
             raise ChatForbidden(403, "bot was removed from the chat")
         self.sent.append(payload)
+        self.total += 1
+        if len(self.sent) > 4000:  # load test 12.12: the list grew forever and every request scanned all of it
+            del self.sent[:2000]
+        if chat:
+            self.by_chat.setdefault(chat, []).append(payload)
+            while len(self.by_chat) > 2000:
+                old = next(iter(self.by_chat))
+                self.by_chat.pop(old)
+                self.returned.pop(old, None)
+                self.closed.discard(old)
         if isinstance(reaction, InvokeOperator):
             self.closed.add(chat)
 
@@ -125,17 +138,18 @@ def create_demo_app(seed: int | None = None, debounce: float | None = None,
     dispatcher = Dispatcher(engine, consultant, debounce_seconds=debounce, fragment_debounce_seconds=fragment_debounce)
     app = build_app(dispatcher)  # /webhook works too, against the recording Consultant
     msg_ids = itertools.count(1)
-    returned: dict[str, int] = {}  # chat -> how many of its reactions were already returned to the page
+    returned = consultant.returned
 
     async def deliver(event: dict, chat_id: str | None) -> dict:
-        before = len(consultant.sent)
+        before = consultant.total
         dispatcher.submit(parse_event(event))
         await dispatcher.drain(chat=chat_id)
         if not chat_id:
-            return {"event": event, "reactions": consultant.sent[before:], "state": None}
+            new = consultant.total - before
+            return {"event": event, "reactions": consultant.sent[-new:] if new else [], "state": None}
         # Several requests of one chat may wait for the same glued answer: it is returned once, to the request
         # that wakes up first (the page appends it at the end of the chat); the others get nothing new.
-        mine = [r for r in consultant.sent if r.get("chatId") == chat_id]
+        mine = consultant.by_chat.get(chat_id, [])
         new = mine[returned.get(chat_id, 0):]
         returned[chat_id] = len(mine)
         return {"event": event, "reactions": new, "state": await state_of(chat_id)}
