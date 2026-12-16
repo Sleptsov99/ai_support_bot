@@ -388,13 +388,22 @@ class OcrReader:
                     if not info.get(key) and info2.get(key):
                         info[key] = info2[key]
                 text = text + "\n" + text2
-        kind = info.get("kind")
-        if (kind in ("payment_receipt", "withdrawal_request") and not (info.get("amount") and info.get("datetime"))
-                or kind in ("photo", "other")) and rapid.available():
-            # real files 16.12: a second engine (PaddleOCR models on the CPU) for what Tesseract lost: the big
-            # "-5.000F" of Wave, "-4 900 FCFA", the date of a small PDF receipt. It reads Latin letters and digits only
-            text2 = await rapid.read_text(data, self.timeout)
+        # real files 16.12: a second engine (PaddleOCR models on the CPU) for what Tesseract lost: the big
+        # "-5.000F" of Wave, "-4 900 FCFA", the date of a small PDF receipt. The Latin model reads numbers best; on an
+        # Arabic or Cyrillic screen the model of that script runs after it for what is still missing. The Arabic model
+        # loses and turns numbers around ("900" -> "006"), so an amount from it counts only if another pass saw it too
+        for script in dict.fromkeys(("latin", rapid.script_of(text))):
+            kind = info.get("kind")
+            if not ((kind in ("payment_receipt", "withdrawal_request")
+                     and not (info.get("amount") and info.get("datetime")) or kind in ("photo", "other"))
+                    and rapid.available()):
+                break
+            text2 = await rapid.read_text(data, self.timeout, script)
             info2 = parse_ocr(text2, self.methods) if text2 else {}
+            if script == "arabic" and info2.get("amount"):
+                digits = re.sub(r"\D", "", str(info2["amount"]).translate(_INDIC))
+                if len(digits) < 2 or digits[0] == "0" or digits not in re.sub(r"\D", "", text.translate(_INDIC)):
+                    info2.pop("amount")
             if info2.get("kind") in ("payment_receipt", "withdrawal_request", "error_screen", "avabet_page") \
                     and kind in ("photo", "other") and _rank(info2) > _rank(info) + 1:
                 info = info2 | {k: v for k, v in info.items() if k == "method" and v and not info2.get("method")}

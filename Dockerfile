@@ -32,6 +32,16 @@ RUN if [ "$WITH_NER" = "1" ] && [ -n "$NER_ONNX_REPO" ]; then \
     fi
 ENV NER_ONNX_DIR=/app/models/ner
 
+# Arabic and Cyrillic recognition models for the second OCR pass (PaddleOCR PP-OCRv5 mobile, ONNX, ~8 MB each,
+# Hugging Face PaddlePaddle/<script>_PP-OCRv5_mobile_rec_onnx). OCR_RAPID_SCRIPTS="" skips them; without them
+# Arabic and Cyrillic screens get the Latin model of the package.
+ARG OCR_RAPID_SCRIPTS="arabic cyrillic"
+RUN mkdir -p /app/models/ocr && for s in $OCR_RAPID_SCRIPTS; do \
+        python -c "import sys, urllib.request as u; b='https://huggingface.co/PaddlePaddle/%s_PP-OCRv5_mobile_rec_onnx/resolve/main/' % sys.argv[1]; [u.urlretrieve(b + f, '/app/models/ocr/%s.%s' % (sys.argv[1], f.split('.')[1])) for f in ('inference.onnx', 'inference.yml')]" "$s" \
+        || echo "WARNING: $s OCR model not downloaded, the Latin model is used for these screens"; \
+    done
+ENV OCR_RAPID_MODELS=/app/models/ocr
+
 RUN useradd --create-home bot && mkdir -p /app/logs && chown bot /app/logs
 USER bot
 

@@ -150,3 +150,14 @@ def test_rapid_boxes_become_lines():
              ([[100, 20], [200, 20], [200, 60], [100, 60]], "-5.000F", 0.9)]
     assert lines_from_boxes(boxes) == "-5.000F\nFrais 0F"
     assert amount(lines_from_boxes(boxes)) == "5.000 FCFA"
+
+
+def test_rapid_arabic_line_is_turned_to_reading_order_and_keeps_latin_and_numbers():
+    from support_bot.privacy.rapid import arabic_order, lines_from_boxes, script_of
+    assert arabic_order("باسحلا تاعادبا") == "ابداعات الحساب"
+    assert arabic_order("مارجيليت ربع وأ support@ava.bet") == " support@ava.betأو عبر تيليجرام"
+    assert script_of("تم إنشاء الطلب") == "arabic" and script_of("Вывод средств") == "cyrillic"
+    assert script_of("Wave -5.000F") == "latin"
+    boxes = [([[200, 10], [300, 10], [300, 30], [200, 30]], "المبلغ", 0.9),
+             ([[10, 12], [90, 12], [90, 28], [10, 28]], "50 EGP", 0.9)]
+    assert lines_from_boxes(boxes, rtl=True) == "المبلغ 50 EGP"
