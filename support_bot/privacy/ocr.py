@@ -1131,8 +1131,11 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
             return {"kind": "avabet_page", "summary": "the AvaBet withdrawal page (methods to choose); there is "
                     "no request, no amount and no status on it", "method": method, "page": topic}
         if topic == "withdrawal":
+            # retest 11.12 п.6 (DOCX OPay): "my withdrawal ... to OPay wallet 8059876543": the wallet the money goes to
+            # is the player's own, it is not asked again
             return {"kind": "withdrawal_request", "summary": "a withdrawal request on the AvaBet site",
-                    "method": _page_method(lines, named, mlist), "amount": amount, "datetime": when, "status": status, "page": topic}
+                    "method": _page_method(lines, named, mlist), "amount": amount, "datetime": when, "status": status,
+                    "page": topic, "sender_last4": sender_last4}
         # п.2: the AvaBet deposit page ("Pending", the number for the transfer) is not a receipt from the wallet
         return {"kind": "avabet_page", "summary": f"a {topic or 'payment'} page / request on the AvaBet site "
                 "itself, not a receipt or SMS from the wallet", "method": method, "amount": amount,
