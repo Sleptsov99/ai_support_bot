@@ -15,6 +15,7 @@ import re
 import shutil
 from pathlib import Path
 
+from . import rapid
 from .redact import luhn_ok
 
 log = logging.getLogger(__name__)
@@ -384,6 +385,23 @@ class OcrReader:
             info2 = parse_ocr(text2, self.methods) if text2 else {}
             if info2.get("kind") == info.get("kind"):
                 for key in ("datetime", "method", "status", "amount"):
+                    if not info.get(key) and info2.get(key):
+                        info[key] = info2[key]
+                text = text + "\n" + text2
+        kind = info.get("kind")
+        if (kind in ("payment_receipt", "withdrawal_request") and not (info.get("amount") and info.get("datetime"))
+                or kind in ("photo", "other")) and rapid.available():
+            # real files 16.12: a second engine (PaddleOCR models on the CPU) for what Tesseract lost: the big
+            # "-5.000F" of Wave, "-4 900 FCFA", the date of a small PDF receipt. It reads Latin letters and digits only
+            text2 = await rapid.read_text(data, self.timeout)
+            info2 = parse_ocr(text2, self.methods) if text2 else {}
+            if info2.get("kind") in ("payment_receipt", "withdrawal_request", "error_screen", "avabet_page") \
+                    and kind in ("photo", "other") and _rank(info2) > _rank(info) + 1:
+                info = info2 | {k: v for k, v in info.items() if k == "method" and v and not info2.get("method")}
+                text = text + "\n" + text2
+            elif info2.get("kind") == kind or (info2.get("kind") in ("payment_receipt", "other") and
+                                                kind == "payment_receipt"):
+                for key in ("amount", "datetime", "status"):
                     if not info.get(key) and info2.get(key):
                         info[key] = info2[key]
                 text = text + "\n" + text2
@@ -801,7 +819,7 @@ def _cur_before(m: re.Match) -> str:
 
 def _id_number(number: str) -> bool:
     """A phone number / an id read next to a currency ("01282406917 جنيه, لرقم"), never an amount."""
-    return bool(re.fullmatch(r"\d{9,}", number.strip()))
+    return bool(re.fullmatch(r"\d{9,}|0\d+", number.strip()))  # "006": a misread, never an amount
 
 
 def _zero(number: str) -> bool:

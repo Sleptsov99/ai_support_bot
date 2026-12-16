@@ -11,3 +11,5 @@ pypdfium2>=4.30
 pillow>=10
 # HEIC photos from iPhones (retest 30.11 п.5): decoded to PNG on this server before OCR
 pillow-heif>=0.16
+# second OCR engine on the CPU (PaddleOCR models through ONNX Runtime): fills what Tesseract loses; OCR_RAPID=0 off
+rapidocr_onnxruntime>=1.2

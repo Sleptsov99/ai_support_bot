@@ -141,3 +141,12 @@ def test_orange_cash_sms_with_whatsapp_advert_is_a_receipt():
                      "رصيدك الحالي 1 جنيه. رقم العملية\n25000191062641\nأو تواصل معانا على الواتساب: https://\n"
                      "myo.orange.eg/O-whatsapp\nلا يمكن الرد على هذا الرمز القصير. مزيد من", methods=["Orange Cash"])
     assert info["kind"] == "payment_receipt" and info["amount"] == "300.00"
+
+
+def test_rapid_boxes_become_lines():
+    from support_bot.privacy.rapid import lines_from_boxes
+    boxes = [([[10, 100], [80, 100], [80, 120], [10, 120]], "Frais", 0.9),
+             ([[300, 102], [330, 102], [330, 118], [300, 118]], "0F", 0.6),
+             ([[100, 20], [200, 20], [200, 60], [100, 60]], "-5.000F", 0.9)]
+    assert lines_from_boxes(boxes) == "-5.000F\nFrais 0F"
+    assert amount(lines_from_boxes(boxes)) == "5.000 FCFA"

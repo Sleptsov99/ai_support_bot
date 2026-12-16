@@ -5,7 +5,7 @@ WORKDIR /app
 
 # OCR for screenshots and scanned PDFs: read on this server only, nothing is sent out (privacy gateway)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-rus \
+        tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-rus libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 # Old Word .doc files (text only). Separate step: if the package is missing, only .doc is not read (.docx and PDF
 # need no system packages, see requirements.txt).
