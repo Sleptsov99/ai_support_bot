@@ -423,7 +423,8 @@ class OcrReader:
                 text = text + "\n" + text2
         # 16.12: what only an extra pass found (a heading, a contrasted copy, the second engine), or a screen with
         # several SMS, is a guess: the bot shows it to the player and asks «is that right?» before it goes to the card
-        unsure = [k for k in ("amount", "datetime") if info.get(k) and (info.get(k) != first.get(k) or info.get("several"))]
+        unsure = [k for k in ("amount", "datetime") if info.get(k) and (info.get(k) != first.get(k) or info.get("several")
+                                                                    or k == "amount" and _tiny_amount(info[k]))]
         if unsure and info.get("kind") in ("payment_receipt", "withdrawal_request"):
             info["unsure"] = ",".join(unsure)
         # stays in this process: MediaReader counts the personal data in it for /admin/stats and drops it
