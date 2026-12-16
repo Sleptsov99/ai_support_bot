@@ -49,6 +49,8 @@ class PaymentCase:
     receipt_fields: dict = field(default_factory=dict)  # what the counted receipt shows (masked), for the checks
     mismatch_noted: bool = False  # the receipt differs from the player's words: noted for L1 and asked once
     receipts: list = field(default_factory=list)  # retest 11.12 п.5: every receipt counted for the case (fields)
+    wallet_retries: int = 0  # retest 11.12 п.5: a wallet number in a wrong format was asked again this many times
+    mismatch_asked: str | None = None  # retest 11.12 п.6: the field asked after «you wrote X, the receipt shows Y»
 
 
 @dataclass

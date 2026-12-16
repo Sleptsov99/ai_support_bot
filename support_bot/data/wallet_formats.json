@@ -1,0 +1,37 @@
+{
+  "_source": "Retest 11.12 п.5: the wallet number is checked by the format of the method before it goes to the L1 card. Draft rules by the national numbering plans of each GEO, to be replaced by the rules of the payment bot when the payments team sends them. digits: allowed lengths of the local number (spaces, dashes and '+' are ignored); prefixes: the local number starts with one of them (operator prefixes are not checked: numbers move between operators); country_code: the same number written with the country code instead of the leading 0 is accepted too; alias: a text alias / e-mail / IBAN is accepted as is (InstaPay, CliQ, Mercado Pago alias); skip: no check (crypto addresses). A method without its own rule uses the rule of its GEO ('*'); a GEO without rules uses '_default'.",
+  "_default": {"digits": [8, 9, 10, 11, 12, 13, 14, 15, 16, 22], "hint": "8–16 digits"},
+  "geo": {
+    "EG": {
+      "*": {"digits": [11], "prefixes": ["01"], "country_code": "20", "example": "01012345678"},
+      "Vodafone Cash": {"digits": [11], "prefixes": ["01"], "country_code": "20", "example": "01012345678"},
+      "Etisalat Cash": {"digits": [11], "prefixes": ["01"], "country_code": "20", "example": "01112345678"},
+      "Orange Cash": {"digits": [11], "prefixes": ["01"], "country_code": "20", "example": "01212345678"},
+      "InstaPay": {"digits": [11], "prefixes": ["01"], "country_code": "20", "alias": true, "example": "01012345678"}
+    },
+    "TZ": {"*": {"digits": [10], "prefixes": ["06", "07"], "country_code": "255", "example": "0712345678"}},
+    "ZM": {"*": {"digits": [10], "prefixes": ["07", "09"], "country_code": "260", "example": "0971234567"}},
+    "GH": {"*": {"digits": [10], "prefixes": ["02", "05"], "country_code": "233", "example": "0241234567"}},
+    "CI": {"*": {"digits": [10], "prefixes": ["01", "05", "07"], "country_code": "225", "example": "0712345678"}},
+    "NG": {
+      "*": {"digits": [10, 11], "country_code": "234", "example": "8031234567"},
+      "Bank Transfer": {"digits": [10], "example": "0123456789"}
+    },
+    "CD": {"*": {"digits": [10], "prefixes": ["08", "09"], "country_code": "243", "example": "0812345678"}},
+    "AR": {"*": {"digits": [22], "alias": true, "example": "0000003100012345678901"}},
+    "KE": {"*": {"digits": [10], "prefixes": ["07", "01"], "country_code": "254", "example": "0712345678"}},
+    "KG": {
+      "*": {"digits": [9, 10, 16], "country_code": "996", "example": "0700123456"},
+      "Bank card": {"digits": [16], "example": "4169 5852 1234 5678"}
+    },
+    "ET": {"*": {"digits": [10], "prefixes": ["09", "07"], "country_code": "251", "example": "0912345678"}},
+    "JO": {"*": {"digits": [10], "prefixes": ["07"], "country_code": "962", "alias": true, "example": "0791234567"}},
+    "LR": {"*": {"digits": [10], "prefixes": ["07", "08"], "country_code": "231", "example": "0771234567"}},
+    "ZA": {"*": {"digits": [10, 11, 12, 13, 14, 15, 16], "country_code": "27", "example": "0821234567"}},
+    "TR": {"*": {"digits": [10, 11, 16], "country_code": "90", "alias": true, "example": "05321234567"}},
+    "AZ": {"*": {"digits": [10, 16], "country_code": "994", "example": "0501234567"}},
+    "SA": {"*": {"digits": [10], "prefixes": ["05"], "country_code": "966", "alias": true, "example": "0512345678"}},
+    "CG": {"*": {"digits": [9], "prefixes": ["0"], "country_code": "242", "example": "061234567"}}
+  },
+  "skip_methods": ["Crypto", "Other method"]
+}

@@ -71,6 +71,7 @@ from .timeparse import (
     when_from_receipt,
 )
 from .translation import LanguagePolicy, NoTranslator, Translator
+from .wallets import WalletCheck, check_wallet, load_formats
 
 log = logging.getLogger(__name__)
 
@@ -258,6 +259,8 @@ class EngineConfig:
                                                           ("receipt",))
     markdown: bool = False  # test review п.16: Consultant shows "**" as is -> plain text
     payment_methods: dict = field(default_factory=load_payment_methods)  # GEO -> methods (Google sheet)
+    wallet_formats: dict = field(default_factory=load_formats)  # retest 11.12 п.5: digits of a wallet number
+    wallet_retries: int = 3  # a wallet number in a wrong format is asked again this many times, then L1 without it
     risk_escalates: bool = True  # explicit addiction / self-exclusion / self-harm -> L1 at once (test review п.1)
     # Retest 2.12: L1 only for a logged-in player (Consultant sends his user ID as client.id); a guest is
     # answered by the bot only, no scenario ends with a hand-off
@@ -293,6 +296,7 @@ class _Ctx:
     media_read: bool = False  # the files went through the server reader (MediaReader)
     ask_topic: bool = False  # retest 30.11 п.8: a receipt, and neither the words nor the receipt say which kind
     mismatch: str | None = None  # the receipt differs from what the user wrote (amount / date): ask once
+    bad_wallet: tuple | None = None  # (what the player wrote, WalletCheck): not a number of the method (11.12 п.5)
     play: str | None = None  # retest 2.12: a wording from the table with a fixed answer (playbook.py)
     play_forced: bool = False  # ...chosen with a button (always played, whatever the bot was waiting for)
     words: str = ""  # the user's own words of this turn (not the "[attached ...]" lines)
@@ -1078,6 +1082,11 @@ class Engine:
                 continue  # retest 2.12 п.5: "09.09.2026 23" (the date of the receipt) is not a wallet number
             if k == "wallet" and v and re.sub(r"\D", "", str(v))[-4:] in recipients:
                 continue  # retest 11.12 п.1: "لرقم 0115..." on the SMS is where the money went, not the player's wallet
+            if k == "wallet" and v and "(from the receipt" not in str(v):
+                check = self._check_wallet(ctx.d, str(v))
+                if not check.ok:  # retest 11.12 п.5: "010456" for Vodafone Cash is not written to the card
+                    ctx.bad_wallet = (str(v), check)
+                    continue
             if k in ("amount", "wallet") and v and ctx.media and not _said_number(str(v), ctx.words):
                 # retest 11.12 п.1: on a screenshot with two SMS the model took the balance 401.51 as the amount; with a
                 # file in the turn an amount / a number counts only if the player wrote it, the file gives its own
@@ -1085,6 +1094,10 @@ class Engine:
             if k == "paid_at" and v and ctx.media and not _said_number(str(v), ctx.words) and any(
                     _said_number(str(v), str(g.get("datetime") or "")) for g in on_screen):
                 continue  # the date of the receipt copied by the model is not the client's words (retest 11.12 п.5)
+            if k == "method" and v and ctx.media and p.details.get("method") and \
+                    _method_key(str(v)) != _method_key(p.details["method"]) and \
+                    _method_key(str(v)) != _method_key(ctx.words):
+                continue  # retest 11.12 п.6: the method read on the receipt does not replace what the player said
             if v and k in ("method", "amount", "paid_at", "wallet"):
                 p.details[k] = v
         if ctx.media and not ctx.media_read and not ctx.not_receipt:
@@ -1170,6 +1183,11 @@ class Engine:
             du, dr = date_in_text(said), date_in_text(str(rf["datetime"]))
             if du and dr and du[0] != dr[0]:
                 problems.append(f"date: the client wrote «{said}», the receipt shows {rf['datetime']}")
+        said = p.details.get("method") or ""
+        if said and rf.get("method") and said not in (OTHER_METHOD, RECEIPT_METHOD):
+            a_, b_ = _method_key(said), _method_key(str(rf["method"]))
+            if a_ and b_ and a_ != b_:  # retest 11.12 п.6: "Etisalat Cash" in the words, Vodafone Cash on the receipt
+                problems.append(f"method: the client wrote «{said}», the receipt is from {rf['method']}")
         if problems:
             p.mismatch_noted = True
             p.details["receipt_mismatch"] = "; ".join(problems)
@@ -1198,9 +1216,27 @@ class Engine:
             else:  # the answer to what we just asked ("amount+paid_at" in one go: keep the words as the time)
                 fields = asked.split("+")
                 key = "paid_at" if "paid_at" in fields else fields[0]
-                if key != "wallet" or len(re.sub(r"\D", "", ctx.text.translate(_INDIC_DIGITS))) >= 4:
-                    # retest 11.12: "вывод не пришел" after "your wallet number?" went to the card as the wallet
+                if key == "wallet":  # retest 11.12 п.5: only a number of the method's format goes to the card
+                    check = self._check_wallet(d, ctx.text)
+                    if check.ok:
+                        p.details.setdefault("wallet", ctx.text[:200])
+                    elif re.search(r"\d", ctx.text.translate(_INDIC_DIGITS)):
+                        ctx.bad_wallet = (ctx.text[:60], check)
+                    # no digits: "вывод не пришел" after "your wallet number?" is not the wallet (retest 11.12)
+                elif p.mismatch_asked != key:
                     p.details.setdefault(key, ctx.text[:200])
+        if not first and p.mismatch_asked and asked == p.mismatch_asked and not ctx.media and ctx.text \
+                and not pushback:
+            # retest 11.12 п.6: «you wrote 5000 EGP, the receipt shows 500 EGP - which is right?»: the card gets the
+            # amount the player confirmed; the note about the difference with the receipt stays
+            key = p.mismatch_asked
+            value = str(a.payment_details.get(key) or ctx.text)[:200].split(" (confirmed")[0]
+            if key == "method":
+                p.details[key] = self._geo_method(d, value) or value
+            else:
+                p.details[key] = f"{value} (confirmed by the client)"
+            p.details["receipt_mismatch"] = f"{p.details.get('receipt_mismatch', '')}; the client confirmed: {value}"
+            p.mismatch_asked = None
         if pushback:
             p.pushback += 1
             if p.pushback >= 2 or not asked:
@@ -1214,11 +1250,29 @@ class Engine:
             return
 
         if ctx.mismatch:  # the receipt says another amount / date than the player: ask once before L1
-            missing = "amount" if ctx.mismatch.startswith("amount") else "paid_at"
+            missing = {"amount": "amount", "date": "paid_at", "method": "method"}[ctx.mismatch.split(":")[0]]
             p.details_asked.append(missing)
+            p.mismatch_asked = missing
             self._await(d, "payment_details")
-            await self._say(ctx, Task.COLLECT_PAYMENT_DETAILS, missing=missing)
+            await self._say(ctx, Task.COLLECT_PAYMENT_DETAILS, missing=missing, options=self._detail_options(d, missing))
             return
+
+        if ctx.bad_wallet and p.wallet_retries < self.cfg.wallet_retries and "wallet" not in p.details:
+            # retest 11.12 п.5: "010456" / "4212" is not a wallet number of the method: not written down, asked again
+            said, check = ctx.bad_wallet
+            p.wallet_retries += 1
+            p.details_asked.append("wallet")
+            self._await(d, "payment_details")
+            await self._say(ctx, Task.COLLECT_PAYMENT_DETAILS, missing="wallet",
+                            facts=(f"the user wrote «{said}» as the wallet number, but {check.hint()}: it is NOT "
+                                   "written down. Do NOT thank for the number and do NOT say it is noted. Ask to "
+                                   "check the number and send it again, and say how many digits it has, e.g. «Please "
+                                   "check the number and send it again. A Vodafone Cash number has 11 digits»",))
+            note("wallet_format_rejected")
+            return
+        if ctx.bad_wallet and "wallet" not in p.details:
+            p.details["wallet_note"] = "not received in a valid format (asked " \
+                                       f"{p.wallet_retries + 1} times); the number is not passed on"
 
         methods = self._geo_methods(d)
         method = p.details.get("method")
@@ -1259,6 +1313,10 @@ class Engine:
                             options=self._detail_options(d, missing))
             return
         await self._escalate(ctx, reason=f"{p.kind} not received for ~{p.wait_hours:g}h (> 24h)")
+
+    def _check_wallet(self, d: Dialogue, text: str) -> WalletCheck:
+        method = d.payment.details.get("method") if d.payment else None
+        return check_wallet(self.cfg.wallet_formats, d.country, method, text)
 
     def _detail_options(self, d: Dialogue, missing: str | None) -> tuple[Option, ...]:
         return self._method_options(d) if missing == "method" else ()
@@ -2018,7 +2076,7 @@ class Engine:
         if p:
             wait = f"{p.wait_hours:g}h" if p.wait_hours is not None else "not provided"
             lines.append(f"PAYMENT CASE: {p.kind}, waiting: {wait}")
-            for k in ("method", "method_user_words", "amount", "paid_at", "wallet", "receipt", "receipts",
+            for k in ("method", "method_user_words", "amount", "paid_at", "wallet", "wallet_note", "receipt", "receipts",
                       "other_screens", "receipt_note", "receipt_mismatch", "receipt_duplicate"):
                 if k in p.details:
                     value = p.details[k]
@@ -2147,6 +2205,19 @@ GUEST_LAST_FACT = (
 
 
 _INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _method_key(name: str) -> str:
+    """"Vodafone Cash" / "vodafone-cash" / "VF-Cash" / "Etisalat Cash" / "e& money" -> one key per wallet."""
+    n = re.sub(r"[^a-z&]", "", (name or "").lower())
+    for key, marks in (("vodafone", ("vodafone", "vfcash")), ("etisalat", ("etisalat", "e&money", "e&")),
+                       ("orange", ("orange",)), ("instapay", ("instapay",)), ("wave", ("wave",)),
+                       ("mtn", ("mtn",)), ("airtel", ("airtel",)), ("mpesa", ("mpesa",)), ("opay", ("opay",)),
+                       ("palmpay", ("palmpay",)), ("mercadopago", ("mercadopago",)), ("mbank", ("mbank",)),
+                       ("tigo", ("tigo", "yas")), ("halopesa", ("halopesa",))):
+        if any(m in n for m in marks):
+            return key
+    return ""
 
 
 def _said_number(value: str, words: str) -> bool:
