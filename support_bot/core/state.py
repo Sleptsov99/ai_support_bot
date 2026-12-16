@@ -48,6 +48,7 @@ class PaymentCase:
     receipt_when: dict = field(default_factory=dict)  # date / time read on the receipt (retest 30.11 п.6)
     receipt_fields: dict = field(default_factory=dict)  # what the counted receipt shows (masked), for the checks
     mismatch_noted: bool = False  # the receipt differs from the player's words: noted for L1 and asked once
+    receipts: list = field(default_factory=list)  # retest 11.12 п.5: every receipt counted for the case (fields)
 
 
 @dataclass

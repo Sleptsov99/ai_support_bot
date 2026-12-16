@@ -191,4 +191,11 @@ def describe_image(info: dict[str, Any] | None) -> str | None:
                  "incoming": "received by the player"}.get(str(v or "").lower())
         if v not in (None, "", "null"):
             parts.append(f"{label}: {str(v)[:300 if key == 'error_text' else 200 if key == 'screen_text' else 80]}")
+    if info.get("several"):  # retest 11.12 п.1: two SMS of the wallet on one screenshot
+        parts.append("SEVERAL SMS on the screenshot: the payment is the transfer in the LAST one (its time is given "
+                     "above); the balance written in an SMS is NOT the amount" +
+                     ("" if info.get("amount") else "; the amount of the transfer could not be read"))
+    if info.get("recipient_last4") and kind == "payment_receipt":
+        parts.append("the phone number written on it is the RECIPIENT of the money (the agent), NOT the player's "
+                     "wallet")
     return f"{kind.replace('_', ' ')}: " + "; ".join(parts)

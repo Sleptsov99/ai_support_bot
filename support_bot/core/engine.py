@@ -125,7 +125,7 @@ _DEPOSIT_WORDS = re.compile(
     r"deposit|top ?up|topped|إيداع|ايداع|الايداع|الإيداع|شحن|اشحن|شحنت|dépôt|déposé|recharg|depósito|депозит|"
     r"пополн|yatırım|weka (?:pesa|amana)", re.I)
 _WITHDRAW_WORDS = re.compile(
-    r"withdraw|payout|cash ?out|سحب|اسحب|سحبت|retrait|retir|вывод|вывести|вывел|çekim|kutoa pesa", re.I)
+    r"withdraw|payout|cash ?out|سحب|اسحب|سحبت|مسحوب|retrait|retir|вывод|вывести|вывел|çekim|kutoa pesa", re.I)
 # Retest 30.11 п.11: "the deposit did not come" in the Egyptian dialect. Retest 2.12 п.8: "الفلوس مجتش" (the money
 # did not come) says neither deposit nor withdrawal: it is no longer read as a deposit, the engine asks
 _DEPOSIT_MISSING = re.compile(
@@ -154,9 +154,19 @@ _AMOUNT_LABEL = re.compile(r"\d[\d\s.,]*\s*(egp|ngn|kes|kgs|tzs|zmw|ghs|xof|cdf|
 _BUTTON_REF = re.compile(
     r"\s*👇?\s*(?:(?:please\s+)?(?:choose|select|pick|tap|use)\b[^.?!\n]{0,40}?\bbuttons?\b(?:\s+below)?|"
     r"(?:выберите|нажмите|воспользуйтесь)[^.?!\n]{0,40}?кнопк\w*(?:\s+ниже)?|"
-    r"(?:اختر|اختار|اختاري|اضغط|إضغط|استخدم)[^.?!؟\n]{0,40}?(?:الأزرار|الازرار|الزر|زر)(?:\s+(?:بالأسفل|بالاسفل|أدناه|ادناه|تحت))?|"
+    r"(?:اختر|اختار|اختاري|اضغط|إضغط|استخدم)[^.?!؟\n]{0,40}?(?:الأزرار|الازرار|الزر|زر|الخيارات|الاختيارات|"
+    r"الإختيارات|الخيار)(?:\s+(?:بالأسفل|بالاسفل|أدناه|ادناه|تحت|اللي تحت))?|"
+    # retest 11.12 п.9: "choose one of the options below" / "выберите один из вариантов ниже"
+    r"(?:please\s+)?(?:choose|select|pick|tap)\s+(?:one of\s+)?the\s+options?\s+below|"
+    r"(?:выберите|нажмите)\s+(?:один из\s+)?вариант\w*\s+ниже|"
+    r"(?:choisissez|sélectionnez)\s+(?:une des\s+)?options?\s+ci-dessous|"
     r"(?:choisissez|sélectionnez|appuyez|utilisez)[^.?!\n]{0,40}?boutons?(?:\s+ci-dessous)?|"
     r"(?:chagua|bonyeza)[^.?!\n]{0,40}?vitufe(?:\s+(?:hapa\s+)?chini)?)\s*[.!:]?\s*👇?", re.I)
+# retest 11.12 п.9: "اختَر من الأزرار" - the vowel marks hide the words from the check above
+_TASHKEEL = re.compile("[\u064b-\u0652\u0670\u0640]")
+# retest 11.12 п.9: a template button of the model ("المبلغ كذا" = "the amount is such-and-such") instead of a question
+_PLACEHOLDER = re.compile(r"كذا|كذه|فلان|\bX{2,}\b|\bx{3,}\b|_{2,}|\.\.\.|…|\[|\]|<|>|такой-то|такая-то|такую-то|"
+                          r"такое-то|N сом|\bN\b\s*(?:EGP|ARS|KGS|XOF)", re.I)
 _WALLET_NOT = re.compile(r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}:\d{2}")
 _CHANNEL = re.compile(r"@|t\.me/|telegram|телеграм|تيليجرام|تلغرام|e-?mail|почт|البريد", re.I)
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
@@ -1061,9 +1071,20 @@ class Engine:
         d, a = ctx.d, ctx.analysis
         p = d.payment
         assert p is not None
+        on_screen = [dict(getattr(x, "fields", {}) or {}) for x in ctx.seen]
+        recipients = {g.get("recipient_last4") for g in [*p.receipts, *on_screen]} - {None}
         for k, v in a.payment_details.items():
             if k == "wallet" and v and (_WALLET_NOT.search(str(v)) or len(re.sub(r"\D", "", str(v))) < 4):
                 continue  # retest 2.12 п.5: "09.09.2026 23" (the date of the receipt) is not a wallet number
+            if k == "wallet" and v and re.sub(r"\D", "", str(v))[-4:] in recipients:
+                continue  # retest 11.12 п.1: "لرقم 0115..." on the SMS is where the money went, not the player's wallet
+            if k in ("amount", "wallet") and v and ctx.media and not _said_number(str(v), ctx.words):
+                # retest 11.12 п.1: on a screenshot with two SMS the model took the balance 401.51 as the amount; with a
+                # file in the turn an amount / a number counts only if the player wrote it, the file gives its own
+                continue
+            if k == "paid_at" and v and ctx.media and not _said_number(str(v), ctx.words) and any(
+                    _said_number(str(v), str(g.get("datetime") or "")) for g in on_screen):
+                continue  # the date of the receipt copied by the model is not the client's words (retest 11.12 п.5)
             if v and k in ("method", "amount", "paid_at", "wallet"):
                 p.details[k] = v
         if ctx.media and not ctx.media_read and not ctx.not_receipt:
@@ -1078,6 +1099,13 @@ class Engine:
             return
         file = receipt.get("file")
         p.details["receipt"] = "received (attached in the chat" + (f", {file}" if file else "") + ")"
+        kinds = _receipt_kinds(p.kind)
+        for item in [*(receipt.get("more") or []), receipt]:
+            g = dict(item.get("fields") or {})
+            if item.get("kind") in kinds and g and g not in p.receipts:
+                p.receipts.append(g)
+        if len(p.receipts) > 1:
+            self._several_receipts(p)
         f = receipt.get("fields") or {}
         method = self._geo_method(d, f.get("method"))
         if method:
@@ -1094,6 +1122,11 @@ class Engine:
         if f.get("sender_last4"):
             p.details.setdefault("wallet", f"ends with {f['sender_last4']} (from the receipt)")
         p.receipt_fields = dict(f)
+        pages = [x for x in ctx.seen if getattr(x, "kind", "") == "avabet_page" and x.fields.get("amount")]
+        if pages:  # retest 11.12 п.1: the colleague sees that the AvaBet page next to the receipt is not the receipt
+            p.details["other_screens"] = "; ".join(
+                f"AvaBet {x.fields.get('page') or 'payment'} page (NOT a receipt): amount {x.fields['amount']}"
+                + (f", status {x.fields['status']}" if x.fields.get("status") else "") for x in pages)
         note("receipt_counted")
         dup = receipt.get("duplicate")
         if dup:  # never said to the player: only the colleague sees it
@@ -1103,10 +1136,28 @@ class Engine:
             note("receipt_duplicate")
         d.last_receipt = None  # used by this case
 
+    @staticmethod
+    def _several_receipts(p: PaymentCase) -> None:
+        """Retest 11.12 п.5: the player sent two receipts (150 000 and 50 000 ARS): the card lists both, the amount
+        is both of them (it was only the last one), the time is taken from the first receipt that has it."""
+        listed = []
+        for i, g in enumerate(p.receipts, 1):
+            bits = [str(g[k]) for k in ("method", "amount", "datetime", "status") if g.get(k)]
+            listed.append(f"{i}) " + (", ".join(bits) or "not read"))
+        p.details["receipts"] = f"{len(p.receipts)} receipts: " + "; ".join(listed)
+        amounts = [str(g["amount"]) for g in p.receipts if g.get("amount")]
+        said = p.details.get("amount") or ""
+        if amounts and (not said or "(from the receipt" in said):
+            p.details["amount"] = " + ".join(amounts) + f" (from the receipts, {len(amounts)} of {len(p.receipts)})"
+        first = next((g["datetime"] for g in p.receipts if g.get("datetime")), None)
+        if first and "(from the receipt" in (p.details.get("paid_at") or "(from the receipt"):
+            p.details["paid_at"] = f"{first} (from the receipt)"
+            p.receipt_when = when_from_receipt(first) or p.receipt_when
+
     def _check_mismatch(self, ctx: _Ctx) -> None:
         """The amount / date the player wrote differ from the receipt he sent: noted for L1, asked once politely."""
         p = ctx.d.payment
-        if p is None or not p.receipt_fields or p.mismatch_noted:
+        if p is None or not p.receipt_fields or p.mismatch_noted or len(p.receipts) > 1:
             return
         rf, problems = p.receipt_fields, []
         said = p.details.get("amount") or ""
@@ -1146,7 +1197,10 @@ class Engine:
                 p.details.setdefault("receipt_note", ctx.text[:150])  # "will send later", "I have none"
             else:  # the answer to what we just asked ("amount+paid_at" in one go: keep the words as the time)
                 fields = asked.split("+")
-                p.details.setdefault("paid_at" if "paid_at" in fields else fields[0], ctx.text[:200])
+                key = "paid_at" if "paid_at" in fields else fields[0]
+                if key != "wallet" or len(re.sub(r"\D", "", ctx.text.translate(_INDIC_DIGITS))) >= 4:
+                    # retest 11.12: "вывод не пришел" after "your wallet number?" went to the card as the wallet
+                    p.details.setdefault(key, ctx.text[:200])
         if pushback:
             p.pushback += 1
             if p.pushback >= 2 or not asked:
@@ -1335,7 +1389,8 @@ class Engine:
         opts = options or tuple(o for o in composed.options if not _OPERATOR_LABEL.search(o.label)
                                 and BROKEN_CHAR not in o.label  # retest 29.11 п.3: "أوري��ج كاش"
                                 and not self._mixed_script(o.label, d)  # п.4, п.24
-                                and not self._foreign_data(o.label, d))  # retest п.1
+                                and not self._foreign_data(o.label, d)  # retest п.1
+                                and not _PLACEHOLDER.search(o.label))  # retest 11.12 п.9
         if task in SYSTEM_BUTTONS_ONLY:
             opts = options  # retest п.8: the buttons under a question answer exactly that question
         if any(o.id.startswith("wait:") for o in opts) and _ASKS_FILE.search(composed.text or ""):
@@ -1358,6 +1413,8 @@ class Engine:
                           and not (o.id.startswith("method:") and o.id != "method:other"))
             localized = {o.id: o for o in await self._localize(fixed, d.language) if BROKEN_CHAR not in o.label}
             opts = tuple(localized.get(o.id, o) for o in opts)
+        if not opts and _TASHKEEL.search(text) and _BUTTON_REF.search(_TASHKEEL.sub("", text)):
+            text = _TASHKEEL.sub("", text)  # retest 11.12 п.9: "اختَر من الأزرار 👇" with a vowel mark
         if not opts and _BUTTON_REF.search(text):  # retest 2.12 п.9: no "choose from the buttons below" without them
             stripped = re.sub(r"[ \t]{2,}", " ", _BUTTON_REF.sub(" ", text)).strip()
             if len(stripped) >= 10:
@@ -1407,8 +1464,30 @@ class Engine:
             a = replace(a, payment_unclear=False, payment_issue=None, understood=True,
                         category=a.category or page or d.current,
                         signal=a.signal if a.signal not in (None, "not_understood") else "new_request")
+        if has_media and not words.strip() and not forced and any(
+                getattr(x, "kind", "") not in ("photo", "document", "unread") for x in opened):
+            # retest 11.12 п.9: a USSD window / a page sent without words was "not understood" and got the 12 buttons
+            # of all the topics; the server read the file, the answer is about what is on it
+            a = replace(a, understood=True, signal=a.signal if a.signal != "not_understood" else None)
         if forced:
             return a, False
+        requests = [x for x in opened if getattr(x, "kind", "") == "withdrawal_request"
+                    and x.fields.get("status") != "failed"]
+        if requests and not a.payment_issue and not a.payment_unclear and d.awaiting != "payment_kind" \
+                and (d.payment is None or d.payment.kind == "withdrawal") and not _DEPOSIT_WORDS.search(words) \
+                and (not words.strip() or _NOT_ARRIVED_WORDS.search(words)):
+            # retest 11.12 п.6: the request from the AvaBet history (Etisalat Cash 1200 EGP of 27.11, "Одобрено" of
+            # 29.07) with "the withdrawal did not come" or alone: a withdrawal case at once - its date is on the screen,
+            # so the bot neither answers "withdrawals take up to 24 h, has it come?" nor asks when it was created
+            a = replace(a, category="withdrawal", payment_issue="withdrawal", understood=True, off_topic=False,
+                        noise=False, signal="new_request" if d.current != "withdrawal" else "progress")
+        if _WITHDRAW_WORDS.search(words) and _NOT_ARRIVED_WORDS.search(words) and not _DEPOSIT_WORDS.search(words) \
+                and not a.payment_issue and not a.payment_unclear and d.awaiting != "payment_kind" \
+                and not playbook.MONEY_NOT_ARRIVED.search(words):
+            # retest 11.12 п.6: "السحب موصلش" (the withdrawal did not come) is a withdrawal case, as "الايداع مجاش" is
+            # a deposit one
+            a = replace(a, category="withdrawal", payment_issue="withdrawal", understood=True, off_topic=False,
+                        noise=False, signal="new_request" if d.current != "withdrawal" else "progress")
         if _DEPOSIT_MISSING.search(words) and not a.payment_issue and not a.payment_unclear \
                 and d.awaiting != "payment_kind":
             kind = "withdrawal" if d.current == "withdrawal" and not re.search(r"[اإأ]يداع|شحن", words) else "deposit"
@@ -1442,16 +1521,27 @@ class Engine:
             and d.current not in PAYMENT_KINDS and not a.payment_unclear
         if undecided and (kind_now or _NOT_ARRIVED_WORDS.search(words)):
             return a, True
+        if receipts and has_media and not words.strip() and not kind_now and d.payment is None \
+                and d.current in (None, UNKNOWN_ISSUE):
+            # retest 11.12 п.6/п.9: a receipt sent alone - the bot asked "how long ago?" (MBank, the date is on it) or
+            # put a template button "المبلغ كذا"; it asks with two buttons whether it is a deposit or a withdrawal,
+            # and the case takes the amount and the date from the receipt
+            return replace(a, category=None, understood=True), True
         return a, False
 
     def _remember_receipt(self, d: Dialogue, seen: tuple, media: tuple[Media, ...] = (),
                           duplicate: dict | None = None) -> None:
         """The last receipt the server read: counted for the payment case now or after the next answer."""
         files = sorted({_file_kind(m) for m in media} - {"picture"})
-        for x in seen:
-            if getattr(x, "kind", "") in ("payment_receipt", "withdrawal_request"):
-                d.last_receipt = {"kind": x.kind, "fields": dict(getattr(x, "fields", {}) or {}),
-                                  "file": " + ".join(files), "duplicate": duplicate}
+        found = [x for x in seen if getattr(x, "kind", "") in ("payment_receipt", "withdrawal_request")]
+        if found:
+            # retest 11.12 п.5: two Mercado Pago receipts (150 000 and 50 000 ARS) in one message - both are counted,
+            # not only the last one
+            x = found[-1]
+            d.last_receipt = {"kind": x.kind, "fields": dict(getattr(x, "fields", {}) or {}),
+                              "file": " + ".join(files), "duplicate": duplicate,
+                              "more": [{"kind": y.kind, "fields": dict(getattr(y, "fields", {}) or {})}
+                                       for y in found[:-1]]}
         if seen and not any(getattr(x, "kind", "") in ("payment_receipt", "withdrawal_request") for x in seen):
             # retest 8.12 п.1: the AvaBet deposit page ("Pending") came after a Vodafone Cash receipt of 450 EGP sent
             # earlier in the chat, and the case took that old receipt as if it were this screenshot ("receipt
@@ -1513,6 +1603,13 @@ class Engine:
                              "[attached ...] line lists, e.g. the page to choose a method) and ask what the question "
                              "is. There is no request and no receipt on it: never say you see one, and never name an "
                              "amount, time or status")
+        if wrong and receipts:
+            # retest 11.12 п.1: the AvaBet deposit page ("Pending") came in the same turn as a Vodafone Cash receipt of
+            # 450 EGP sent just before it, and the reply spoke of the page as of the receipt
+            what = "; ".join(str(x).split(":", 1)[0] for x in wrong)
+            facts.append(f"of the attached files only the receipt is a receipt; the other one ({what}) is NOT a "
+                         "receipt and NOT a payment: if you mention it, name it separately, and never give its amount, status "
+                         "or time as those of the payment")
         if errors:
             facts.append(ERROR_SCREEN_FACT)
             if any(_DOCS_REQUEST.search(str(x.fields.get("error_text") or x)) for x in errors):
@@ -1521,9 +1618,13 @@ class Engine:
             facts.append("the receipt in the [attached ...] line was read by the server: take the method, amount, date "
                           "and time and status ONLY from it, and do NOT ask again for what it shows")
             if time_task:  # retest 8.12 п.6: "сколько прошло времени?" as if no receipt had come
+                shown = next((str(x.fields["amount"]) for x in receipts if x.fields.get("amount")), None)
                 facts.append("start with ONE short phrase that you received the receipt (name only what the [attached "
                              "...] line lists, e.g. the amount); its date and time could not be read, so then ask the "
                              "question of your task")
+                if shown:  # retest 11.12 п.6: "the amount and the date on the photo are unclear" - the amount was read
+                    facts.append(f"the amount on the receipt IS read: {shown}. Name it as read; never say the amount "
+                                 "is unclear or ask for it. Only the date and time are not on the receipt")
             names = {"method": "the payment method", "amount": "the amount", "datetime": "the date and time"}
             known = d.payment.details if d.payment else {}
             unread = [v for k, v in names.items() if not any(x.fields.get(k) for x in receipts)
@@ -1917,8 +2018,8 @@ class Engine:
         if p:
             wait = f"{p.wait_hours:g}h" if p.wait_hours is not None else "not provided"
             lines.append(f"PAYMENT CASE: {p.kind}, waiting: {wait}")
-            for k in ("method", "method_user_words", "amount", "paid_at", "wallet", "receipt", "receipt_note",
-                      "receipt_mismatch", "receipt_duplicate"):
+            for k in ("method", "method_user_words", "amount", "paid_at", "wallet", "receipt", "receipts",
+                      "other_screens", "receipt_note", "receipt_mismatch", "receipt_duplicate"):
                 if k in p.details:
                     value = p.details[k]
                     if k == "paid_at":
@@ -1947,6 +2048,14 @@ class Engine:
         tz = self._tz(d) or dt.timezone.utc
         now = self._clock().astimezone(tz)
         zone = getattr(tz, "key", None) or ("UTC" if tz is dt.timezone.utc else now.strftime("UTC%z"))
+        if "(from the receipt" in value:
+            # retest 11.12 п.5: "21 de octubre de 2026 13:44" read on the receipt went to the card as the client's
+            # words; it is the receipt's own date, written as a number where it can be
+            raw = value.split(" (from the receipt")[0]
+            exact = moment(when_from_receipt(raw) or {}, now) if when_from_receipt(raw) else None
+            if exact is not None and exact <= now:
+                return f"{exact:%d.%m.%Y %H:%M} ({zone}); on the receipt: {raw}"
+            return value
         # retest 8.12 п.5: "вчера в 5 вечера" is 07.12 17:00 - the day and the hour from the words / the parsed
         # answer; the waiting time is only an edge of a range (it gave 06.12 23:00)
         exact = moment_in_text(value, now) or (moment(p.when, now) if p.when else None)
@@ -2035,6 +2144,20 @@ GUEST_LAST_FACT = (
     "give the most complete instruction for this topic from the knowledge base (the most frequent scenario), "
     "step by step, and the support e-mail of the topic for the case it still does not work. Do not ask the user to "
     "log in to reach an operator")
+
+
+_INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _said_number(value: str, words: str) -> bool:
+    """The first number of ``value`` ("200 EGP", "401.51", "0115 413 3175") is written in ``words`` (separators and
+    Arabic-Indic digits aside). A value without digits is always "said"."""
+    m = re.search(r"\d[\d\s.,]*", value.translate(_INDIC_DIGITS))
+    if not m:
+        return True
+    number = re.sub(r"\D", "", re.sub(r"[.,]\d{1,2}\s*$", "", m.group(0).strip()))  # "200.00" -> "200"
+    said = re.sub(r"[\s.,]", "", (words or "").translate(_INDIC_DIGITS))
+    return bool(number) and number in said
 
 
 def _amount_number(text: str) -> float | None:

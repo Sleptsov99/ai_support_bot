@@ -256,8 +256,13 @@ class OcrReader:
         if info.get("kind") in ("payment_receipt", "withdrawal_request") and not info.get("amount"):
             # real screens 07.12: the big amount at the top of a receipt ("50 EGP", "-5.000F", "$ 150.000,00") is
             # lost by the block mode; the automatic page layout reads such headings
-            text2 = await self.ocr(data, psm=3, langs=None if re.search("[а-яА-Я]{3}", text) else
-                                   "+".join(x for x in self.langs.split("+") if x != "rus"))
+            # retest 11.12 п.6: with "ara" the big "-2.000F" of a Wave receipt (CI) is read as "3"; a model of a script
+            # that is not on the screen at all only adds noise to the Latin heading
+            drop = {"rus"} if not re.search("[а-яА-Я]{3}", text) else set()
+            if not re.search("[\u0600-\u06ff]{3}", text):
+                drop.add("ara")
+            text2 = await self.ocr(data, psm=3, langs="+".join(x for x in self.langs.split("+") if x not in drop)
+                                   or None if drop else None)
             info2 = parse_ocr(text2, self.methods) if text2 else {}
             if text2 and not info2.get("amount") and info2.get("kind") == info.get("kind"):
                 info2["amount"] = _heading_amount(_clean_lines(text2))
@@ -465,6 +470,10 @@ _OCR_FIXES = (
      lambda m: m.group(0)[::-1].replace("ع", "4").replace("غ", "4")),
     (re.compile(r"(?<![\w£])£(?=\d{1,5}\s*(?:جنيه|ج\.م))"), "4"),  # the same "٤" read as "£": "£9 جنيه" = 49
     (re.compile(r"(?<![^\W\d_])[5S][еe][рp](?![^\W\d_])(?=\.?\s+\d)"), "Sep"),  # "5ер 2026" (rus in OCR_LANGS)
+    # OPay: "Sep 12th, 2026 14:22:31" - the ordinal of the day hides the year from the date rules
+    (re.compile(rf"\b((?:{_MONTHS})(?![^\W\d_])\.?\s+\d{{1,2}})(?:st|nd|rd|th)\b", re.I), r"\1"),
+    # retest 11.12 (Mercado Pago / Personal Pay): "21 де octubre" - rus in OCR_LANGS reads the Spanish "de" in Cyrillic
+    (re.compile(r"(?<=\d\s)де(?=\s+[a-zA-Z])"), "de"),
     (re.compile(r"(?<=\d\d\s)[РP][МM](?![^\W\d_])"), "PM"), (re.compile(r"(?<=\d\d\s)[АA][МM](?![^\W\d_])"), "AM"),
 )
 
@@ -516,7 +525,7 @@ def _amount(lines: list[str]) -> str | None:
     Retest 2.12 п.1: the number after "Amount" / "بمبلغ" / "Итого" wins (the currency may be on the next line or
     be a sign Tesseract does not know, "500,00 с"); a 0 is never the amount ("مصاريف الخدمة 0 جنيه" is the fee)."""
     for i, ln in enumerate(lines):
-        if _NOT_AMOUNT_LINE.search(ln.split(":")[0] if ":" in ln[:25] else ln[:25]):
+        if _NOT_AMOUNT_LINE.search(ln.split(":")[0] if ":" in ln[:25] else ln[:25]) or _balance_below(lines, i):
             continue
         for m in _AMOUNT_WORD.finditer(ln):
             number = m.group(1).strip()
@@ -542,8 +551,8 @@ def _amount(lines: list[str]) -> str | None:
                     if m and not _zero(m.group(2)) and (m.group(1) or m.group(3) or len(lines[j]) <= 24):
                         cur = "сом" if m.group(3) == "с" else m.group(3)
                         return ((m.group(1) or "") + m.group(2) + (f" {cur}" if cur else "")).strip()
-    for ln in lines:
-        if _NOT_AMOUNT_LINE.search(ln):
+    for i, ln in enumerate(lines):
+        if _NOT_AMOUNT_LINE.search(ln) or _balance_below(lines, i):
             continue
         for m in _AMOUNT.finditer(ln):
             if not _zero(m.group(1) or m.group(2) or "0"):
@@ -551,11 +560,87 @@ def _amount(lines: list[str]) -> str | None:
     return None
 
 
+# retest 11.12 п.1: "رصيد حسابك فى فودافون كاش" / "الحالي 401.51": the balance label and its number on two lines
+_BALANCE_HEAD = re.compile(r"رصيد|balance|solde|salio|баланс|остаток", re.I)
+_BALANCE_TAIL = re.compile(r"الحالي|الحالى|المتاح|current|actuel|disponible|текущ", re.I)
+
+
+def _balance_below(lines: list[str], i: int) -> bool:
+    """The line continues the balance of the line above ("رصيد حسابك ..." / "الحالي 401.51"): not the amount."""
+    ln = lines[i]
+    if _BALANCE_TAIL.search(ln) and not _AMOUNT_WORD.search(ln.replace("الحالي", "")):
+        return True
+    if re.search(r"amount|total|montant|monto|kiasi|المبلغ|بمبلغ|сумм|итого", ln, re.I):
+        return False  # "Insufficient balance" / "Amount: 1000 EGP": the amount has its own label
+    return i > 0 and bool(_BALANCE_HEAD.search(lines[i - 1])) and not re.search(r"\d", lines[i - 1]) \
+        and not re.search(r"insufficient|غير كا|insuffisant|недостаточно|haitoshi", lines[i - 1], re.I) \
+        and bool(re.fullmatch(r"\W*[^\W\d_]{0,12}\W*\d[\d.,\s]*\W*(?:" + _CURRENCY[3:-1] + r")?\W*", ln, re.I))
+
+
+# retest 11.12 п.1: several SMS of the wallet on one screenshot, each with "تاريخ العملية <time> <date>"
+_OP_TIME = re.compile(r"(?:تاريخ|تابيخ|تاريح|ت[اأ]ريخ)?\s*العم[لا]ي[ةه]\s*:?\s*(\d{1,2}:\d{2})"
+                      r"(?:\s+(\d{1,2}-\d{1,2}-\d{2,4}))?")
+# the number the money went TO is the recipient, never the player's wallet
+_RECIPIENT = re.compile(r"(?:لرقم|إلى رقم|الى رقم|الي رقم|\bto(?: number| account| wallet)?\s*:?|\bkwa\b[^\d\n]{0,40}|"
+                        r"\brecipient(?: number| account)?\s*:?|destinataire\s*:?|получател\w*\s*:?)\s*\+?"
+                        r"(\d(?:[\d\-]|\s(?=\d{3}))*\d)", re.I)
+
+
+_SENDER_HEAD = re.compile(r"\bsender(?:'s)?\b|\bfrom account\b|\bdebit(?:ed)? account\b|\bpayer\b|بيانات المرسل|"
+                          r"\bexp[ée]diteur\b|отправител", re.I)
+_OTHER_HEAD = re.compile(r"\brecipient\b|\bbeneficiary\b|\breceiver\b|\bto account\b|destinataire|получател|"
+                         r"المستلم|المستفيد", re.I)
+_WALLET_NO = re.compile(r"(?<![\d.:/])(\+?\d[\d \-]{1,6}(?:\*{2,}|[\d \-]{3,10})[\d \-]{0,6}\d)(?![\d.:/])")
+
+
+def _sender_block(lines: list[str]) -> str | None:
+    """Retest 11.12 п.6: an OPay receipt in Word: "Sender Details" in one cell, the name and "OPay | 810 *** 4567" in
+    the next lines. The last 4 digits of the first wallet number after the sender label, before any recipient label."""
+    for i, ln in enumerate(lines):
+        if not _SENDER_HEAD.search(ln):
+            continue
+        tail = _SENDER_HEAD.split(ln, maxsplit=1)[-1]
+        for chunk in [tail, *lines[i + 1:i + 4]]:
+            if chunk is not tail and (_OTHER_HEAD.search(chunk) or _SENDER_HEAD.search(chunk)):
+                break
+            m = _WALLET_NO.search(chunk)
+            if m and len(re.sub(r"\D", "", m.group(1))) >= 4 and not _DATETIME.search(chunk):
+                return re.sub(r"\D", "", m.group(1))[-4:]
+    return None
+
+
+def _operations(lines: list[str]) -> list[tuple[str, str | None]]:
+    """(time, date) of every "date of the operation" line, top to bottom (an SMS list: the latest is the last)."""
+    out = []
+    for ln in lines:
+        for m in _OP_TIME.finditer(_swap_time(ln)):
+            date = m.group(2) if m.group(2) and re.fullmatch(r"\d{2}-\d{2}-\d{2,4}", m.group(2)) else None
+            if date is None:
+                d2 = re.search(r"\b\d{2}-\d{2}-\d{2,4}\b", ln)
+                date = d2.group(0) if d2 else None
+            out.append((m.group(1), date))
+    return out
+
+
+def _last_operation(ops: list[tuple[str, str | None]]) -> str | None:
+    """Several SMS: the time of the last one; its date if read, else the date of the SMS above when the hour is
+    later the same day (the list is in order)."""
+    time, date = ops[-1]
+    if date:
+        return f"{date} {time}"
+    prev = next(((t, dd) for t, dd in reversed(ops[:-1]) if dd), None)
+    if prev and prev[0] <= time.zfill(5):
+        return f"{prev[1]} {time}"
+    return time
+
+
 def _heading_amount(lines: list[str]) -> str | None:
     """Real screens 07.12: the big amount of a receipt alone on a line near the top ("50" of InstaPay, whose orange
     "EGP" OCR drops). Only used for the second, page-layout pass of a receipt that has no amount."""
     for ln in lines[:6]:
-        m = re.fullmatch(rf"-?\s?((?=\d\d)\d{{1,3}}(?:[ .,]\d{{3}})*(?:[.,]\d{{2}})?)\s*({_CURRENCY[3:-1]})?", ln, re.I)
+        # "-2.000F": one digit before the thousands dot is enough (two digits at least in all)
+        m = re.fullmatch(rf"-?\s?((?=\d[\d .,]*\d)\d{{1,3}}(?:[ .,]\d{{3}})*(?:[.,]\d{{2}})?)\s*({_CURRENCY[3:-1]})?",
+                         ln, re.I)
         if m and not _zero(m.group(1)):
             return ln.lstrip("- ")
     return None
@@ -657,7 +742,15 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     status = ("failed" if _FAILED.search(said) else "successful" if _SUCCESS.search(said)
               else "pending" if _PENDING.search(said) else None)
     when = _datetime(lines)
+    ops = _operations(lines)
+    several = len({t for t, _ in ops}) >= 2
+    if several:  # retest 11.12 п.1: the time of the LAST SMS (the transfer), not of the first one (the balance)
+        when = _last_operation(ops)
+    recipient = _RECIPIENT.search(flat)
     sender = _SENDER.search(flat) or _SENDER_RTL.search(flat)
+    if sender and recipient and re.sub(r"\D", "", sender.group(1))[-4:] == re.sub(r"\D", "", recipient.group(1))[-4:]:
+        sender = None  # "لرقم 0115..." is the recipient: never the wallet of the player
+    sender_last4 = re.sub(r"\D", "", sender.group(1))[-4:] if sender else _sender_block(lines)
     txn = _TXN_ID.search(flat) or _TXN_CODE.search(flat)
     topic = "withdrawal" if _WITHDRAW.search(flat) else "deposit" if _DEPOSIT.search(flat) else None
     direction = "outgoing" if _OUTGOING.search("\n".join(lines)) else "incoming" if _INCOMING.search(flat) else None
@@ -746,8 +839,11 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
                "error_screen": "error screen", "other": "screenshot"}[kind]
     return {"kind": kind, "summary": summary + " (read by OCR)", "method": method, "amount": amount,
             "datetime": when, "status": status, "error_text": error,
-            "sender_last4": re.sub(r"\D", "", sender.group(1))[-4:] if sender else None,
+            "sender_last4": sender_last4,
             "transaction_last4": re.sub(r"\W", "", txn.group(1))[-4:] if txn and kind == "payment_receipt" else None,
             # the full id stays on this server: only its hash is kept, to find the same receipt in another chat
             "_txn": txn.group(1) if txn and kind == "payment_receipt" else None,
-            "direction": direction if kind == "payment_receipt" else None}
+            "direction": direction if kind == "payment_receipt" else None,
+            "recipient_last4": re.sub(r"\D", "", recipient.group(1))[-4:] if recipient and kind == "payment_receipt"
+            else None,
+            "several": True if several and kind == "payment_receipt" else None}
