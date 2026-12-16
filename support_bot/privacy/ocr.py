@@ -22,9 +22,14 @@ log = logging.getLogger(__name__)
 _DATA = Path(__file__).resolve().parents[1] / "data" / "payment_methods.json"
 # Letter codes must stand alone: "Table 2" is not "LE 2" (a photo of a cupcake once became "amount: le 2")
 _CURRENCY = (r"(?:(?<![^\W\d_])(?:EGP|LE|NGN|KES|KSh|TZS|TSh|ZMW|GHS|XOF|CFA|FCFA|CDF|ARS|USD|USDT|KGS|сом|ETB|ZAR|TRY|"
-             r"AZN|SAR|JOD|جنيه|جنيها|جنيهات|ريال|naira|pounds?|cedis?|shillings?|francs?|kwacha|фунт\w*)(?![^\W\d_])|"
-             r"E£|GH₵|ج\.م|₦|\$|₺)")
-_AMOUNT = re.compile(rf"(?:{_CURRENCY}\s*(\d[\d\s.,]{{0,12}}\d|\d))|(?:(\d[\d\s.,]{{0,12}}\d|\d)\s*{_CURRENCY})", re.I)
+             r"AZN|SAR|JOD|جنيه|جنيها|جنيهات|ريال|دينار|دنانير|naira|pounds?|cedis?|shillings?|francs?|kwacha|фунт\w*)(?![^\W\d_])|"
+             r"E£|GH₵|ج\.م|د\.أ|₦|\$|₺)")
+# real files 16.12: a space inside a number only before a group of 3 digits ("25 000,00"), so "JOD 5.00 00" (the
+# time under a notification), "3000.00 5" (TZS read as 5) and "JOD 0 42" do not become one number
+_NUM = r"(?:\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d{1,3})?(?![\d.,])|\d[\d.,]{0,12}\d|\d)"
+_AMOUNT = re.compile(rf"(?:{_CURRENCY}\s*(?:-\s*)?({_NUM}))|(?:({_NUM})\s*{_CURRENCY})|"
+                     # KG: "-300,00 с" / "2 500,00 c" - the som sign (Cyrillic or Latin c) after a number with kopecks
+                     r"(?:(?<![\d.,])(?<![\d.,] )(\d{1,3}(?:[ \u00a0]\d{3})+,\d{2}|\d{1,6},\d{2})\s?[сc©](?![^\W\d_]))", re.I)
 _TIME = r"\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp]\.?[Mm]\.?)?"
 _DATETIME = re.compile(rf"\b\d{{1,4}}[./-]\d{{1,2}}[./-]\d{{1,4}}(?:[ ,T]+(?:at\s+)?{_TIME})?|\b{_TIME}(?![\d/.-])", re.I)
 _MONTHS = (r"jan(?:uary|vier)?|feb(?:ruary)?|févr(?:ier)?|mar(?:ch|s)?|apr(?:il)?|avr(?:il)?|may|mai|june?|juin|"
@@ -32,7 +37,11 @@ _MONTHS = (r"jan(?:uary|vier)?|feb(?:ruary)?|févr(?:ier)?|mar(?:ch|s)?|apr(?:il
            r"dec(?:ember)?|déc(?:embre)?|"
            # es / pt: "2 de diciembre de 2026, 19:40 hs" (Mercado Pago, retest 2.12 п.6)
            r"ene(?:ro)?|febrero|marzo|abr(?:il)?|mayo|junio|julio|agosto|septiembre|octubre|noviembre|"
-           r"dic(?:iembre)?|dez(?:embro)?")
+           r"dic(?:iembre)?|dez(?:embro)?|"
+           # real files 16.12: "25 أكتوبر 2026" (Orange Cash EG, Zain Cash JO), "30 сент. 2026, 12:26" (Optima24 KG)
+           r"يناير|فبراير|مارس|أبريل|ابريل|إبريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|أكتوير|اكتوير|نوفمبر|"
+           r"ديسمبر|"
+           r"янв\w*|фев\w*|мар\w*|апр\w*|ма[яй]|июн\w*|июл\w*|авг\w*|сен\w*|окт\w*|ноя\w*|дек\w*")
 # "8 September 2026, 9:27 PM" / "Sep 8, 2026 9:27 PM"
 _DATE_WORDS = re.compile(
     rf"\b(?:(?:{_MONTHS})(?![^\W\d_])\.?\s+\d{{4}}|\d{{1,2}}\s+(?:de\s+)?(?:{_MONTHS})(?![^\W\d_])\.?(?:,?\s+(?:de\s+)?\d{{4}})?|"
@@ -113,6 +122,10 @@ _SITE = re.compile(r"number for transfer|number to transfer|رقم التحوي�
                    r"your\s+player\s+id|unique\s+transfer\s+number|"
                    # the unpaid top-up request in English ("You have an outstanding request to top up")
                    r"outstanding\s+request|account\s+deposits|amount\s+to\s+pay|"
+                   # real files 16.12: the unpaid top-up in Arabic, "the request is created", the history in RU / FR
+                   r"طلب\s+شحن\s+حساب\s+غير\s+مدفوع|المبلغ\s+لدفع|تم\s+إنشاء\s+الطلب|تم\s+انشاء\s+الطلب|"
+                   r"история\s+операций|управление\s+сч[её]том|платежные\s+обращения|historique\s+des\s+transactions|"
+                   r"query\s+no\.|query\s+number|date\s+and\s+time\s+of\s+query|payment\s+queries|"
                    r"if\s+you\s+have\s+not\s+made\s+a\s+transfer|transfer\s+the\s+exact\s+amount|"
                    # the withdrawal pages and the requests in ES / AR / RU (a cut screenshot without the title)
                    r"retirando\s+de\s+la\s+cuenta|solicitudes?\s+de\s+retir|fecha\s+de\s+solicitud|"
@@ -154,9 +167,11 @@ _NOT_AMOUNT_LINE = re.compile(rf"{_FORM_HINT.pattern}|limit|lim[ií]te|balance|\
 # "Amount: 1000.00" / "بمبلغ 1000.00" (the currency on the next line) / "Итого 500,00 с": the number after the word
 # is the amount even without a currency code next to it
 _AMOUNT_WORD = re.compile(r"(?:\bamount\b|\btotal\b|\bsum\b|\bmontant\b|\bmonto\b|\bimporte\b|\bkiasi\b|"
-                          r"\bjumla\b|\bсумма\b|\bитого\b|المبلغ|بمبلغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
-                          r"оплаты|платежа|المدفوع)?\s*[:：]?\s*(?:(?:{c})\s*)?(\d[\d\s.,]{{0,12}}\d|\d)(?:\s*({c}|с|сом)"
-                          r"(?![^\W\d_]))?".format(c=_CURRENCY[3:-1]), re.I)
+                          r"\bjumla\b|\bсумма\b|\bитого\b|\bpayment of\b|المبلغ|بمبلغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
+                          r"оплаты|платежа|المدفوع)?\s*[:：]?\s*(?:(?:{c})\s*)?(?:-\s*)?({n})(?:\s*({c}|с|сом)"
+                          r"(?![^\W\d_]))?".format(c=_CURRENCY[3:-1], n=_NUM), re.I)
+_AMOUNT_WORD_RTL = re.compile(r"(?:({c})\s*)?-?\s?({n})\s*({c})?\s*(?:المبلغ الإجمالي|المبلغ الاجمالي|المبلغ)\W*$"
+                             .format(c=_CURRENCY[3:-1], n=_NUM), re.I)
 _AMOUNT_LABEL = re.compile(r"итогов\w* сумм\w*|сумма (?:платежа|перевода|оплаты)|المبلغ\s+\S+\s+المحول|"
                            r"المبلغ الإجمالي|المبلغ الاجمالي|total amount|amount paid|montant total|monto total|"
                            r"\bamount\b|\bmontant\b|\bmonto\b|المبلغ|"
@@ -188,10 +203,46 @@ _SITE_ERROR = re.compile(r"limit\w*\s+(?:is\s+)?(?:exceed|reach)|exceed\w*|reach
                          r"(?:بإعادة|إعادة|اعادة) المحاولة|فشل التفويض|مستخدم بالفعل|already (?:been )?used|"
                          r"d[ée]j[aà] utilis[ée]|уже использ|something went wrong", re.I)
 _REQUESTS = re.compile(r"(?:withdrawal|deposit) (?:requests|history)|my (?:withdrawal|deposit)s|طلبات السحب|"
-                       r"سجل السحب|заявки на вывод|история (?:вывод|операц)|"
+                       r"سجل السحب|заявки на вывод|история вывод|"
                        # retest 11.12: a request without the title of the list (ES / EN / RU / AR) and the history
                        r"solicitudes? de retir|fecha de solicitud|payout available from|date of request|"
                        r"выплата возможна|дата запроса|تاريخ تقديم الطلب|الدفع ممكن مع|سجل المعاملات", re.I)
+# real files 16.12: pages of the site that only list things (no request is made on them): the payment inquiries
+# (the player's appeals to the payment team), the history of operations, the notifications of the site
+_INQUIRY = re.compile(r"استفسارات الدفع|الاستفسار رقم|رقم الاستفسار|تاريخ وزمن الاستفسار|payment quer|payment inquir|"
+                      r"query no\.|query number|date and time of query|demandes? de paiement|demandes? sur les paiements|"
+                      r"demande n°|num[ée]ro de la demande|обращени[ея] №|номер обращения", re.I)
+_HISTORY = re.compile(r"история операций|historique des transactions|transaction history|سجل المعاملات", re.I)
+_NOTICES = re.compile(r"\(\s*(?:rejected|successf?ull?|rejet[ée]|r[ée]ussi|رفض|نجاح)\s*!?\s*\)\s*!?", re.I)
+_UNPAID = re.compile(r"طلب\s+شحن\s+حساب\s+غير\s+مدفوع|outstanding\s+request\s+to\s+top\s+up|المبلغ\s+لدفع|"
+                     r"لدفع\s*:|إعادة\s+تعبئة\s+الحساب|اعادة\s+تعبئة\s+الحساب|"
+                     r"amount\s+to\s+pay", re.I)
+# the button "something went wrong? tell us" under a successful CliQ transfer is not a failure
+_REPORT_BUTTON = re.compile(r"حدث\s+خطأ\s+ما\s*[؟?]?\s*يرجى\s+إبلاغنا|something\s+wrong\s*\?|report\s+(?:an\s+)?issue",
+                            re.I)
+_OP_DATE_LINE = re.compile(r"transaction|المعاملة|операци|(?:^\W*(?:date|تاريخ|дата)\b|\sتاريخ\W*$)(?!.*(?:query|"
+                           r"demande|الاستفسار|обращ|request))", re.I)
+# the cashier of the site lists the methods as logos under headings; on a withdrawal page they are what may be chosen,
+# not the method of the request on it (that one is on the "payment method" line, "Electronic" on most GEOs)
+_METHOD_SECTIONS = re.compile(r"recommended|recommand[ée]s|e-?wallets|mobile payments|payment cards|paiements mobiles|"
+                              r"portefeuilles [ée]lectroniques|cryptomonnaie|cryptocurrenc|рекомендованные|"
+                              r"электронные кошельки|банковские карты|криптовалют|موصى به|التحويل البنكي|عملة الكريبتو|"
+                              r"المحافظ الإلكترونية|bank transfer", re.I)
+_METHOD_LINE = re.compile(r"payment method|способ выплаты|طريقة الدفع|mode de paiement|m[ée]todo de pago|method\b", re.I)
+
+
+def _page_method(lines: list[str], named: list[str], methods: list[str]) -> str | None:
+    """The method of a request on a page of the site: from its own line, never from the logos of the cashier."""
+    for ln in lines:
+        if _METHOD_LINE.search(ln):
+            found = _find_methods(ln, methods)
+            if found:
+                return found[0]
+    if _METHOD_SECTIONS.search(" ".join(lines)) or len(named) >= 2:
+        return None
+    return named[0] if named else None
+
+
 _BET = re.compile(r"d[ée]tails?\s+du\s+pari|nombre\s+d.[ée]v[ée]nements|gains\s+potentiels|coupon\s+de\s+pari|"
                   r"معلومات\s+الرهان|الرهان\s*:|stake\s*\(|winnings\s*\(|\baccumulator\b|"
                   r"\bcote\s*:|\bmise\s*:|الحالة\s*:?\s*\W*\s*(?:خسارة|خاسر|مقبول|استرداد)", re.I)
@@ -499,12 +550,13 @@ def _latin_digits(line: str) -> str:
 
 # the line under every SMS of a wallet in Google Messages ("the sender does not accept replies"): not an error
 _FOOTER = re.compile(r"قبول الردود|التواصل معه مباشر|مزيد من المعلومات|can.t reply to this|doesn.t (?:accept|support) "
-                     r"replies|ne peut pas recevoir de r[ée]ponse|нельзя ответить|не принимает ответы", re.I)
+                     r"replies|ne peut pas recevoir de r[ée]ponse|нельзя ответить|не принимает ответы|"
+                     r"لا يمكن الرد على هذا الرمز", re.I)
 # real screens 07.12: what Tesseract makes of some signs, fixed only where a number stands next to them
 _OCR_FIXES = (
     (re.compile(r"(?<=\d)\$(?=[.,]?\d)"), "5"),  # "Tsh3$,000" (a handwriting font): "$" inside a number is a 5
     (re.compile(r"(?<![\w$])S\s?(?=\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2})?(?!\d))"), "$ "),  # "S 150.000,00"
-    (re.compile(r"(?<=\d)F\b"), " FCFA"),  # Wave CI: "-5.000F"
+    (re.compile(r"(?<![\w.,])(\d{1,3}(?:[.,]\d{3})*)F\b"), r"\1 FCFA"),  # Wave CI: "-5.000F" (not "79GB0930F")
     (re.compile(r"(?<=\d)\s?مجع(?![^\W\d_])|(?<![^\W\d_])مجع\s?(?=\d)"), " EGP "),  # InstaPay: orange "EGP"
     # "٤٩ جنيه" in a PDF: the Arabic-Indic 4 is read as the letter "ع", the run comes in visual order ("9ع")
     (re.compile(r"(?<![\w])(?=[0-9عغ]*\d)(?=[0-9عغ]*[عغ])[0-9عغ]{2,6}(?=\s*(?:جنيه|ج\.م))"),
@@ -515,6 +567,10 @@ _OCR_FIXES = (
     (re.compile(rf"\b((?:{_MONTHS})(?![^\W\d_])\.?\s+\d{{1,2}})(?:st|nd|rd|th)\b", re.I), r"\1"),
     # retest 11.12 (Mercado Pago / Personal Pay): "21 де octubre" - rus in OCR_LANGS reads the Spanish "de" in Cyrillic
     (re.compile(r"(?<=\d\s)де(?=\s+[a-zA-Z])"), "de"),
+    (re.compile(r"\b2MW(?=\s?\d)"), "ZMW"),  # Airtel Money ZM: "Payment of 2MW 30.00"
+    (re.compile(r"(?<=\d)(\.?\s+)а(?=\s+las\b)"), r"\1a"),  # "1/septiembre/2026 а las 14:17" (Cyrillic а)
+    # real files 16.12: "جنيه" in the bold font of the Orange Cash app is read as "au>" / "ax" next to the number
+    (re.compile(r"(?<![^\W\d_])au>(?=\s*\d)"), "جنيه"), (re.compile(r"(?<=\d)\s?(?:au>|ax)(?![^\W\d_])"), " جنيه"),
     (re.compile(r"(?<=\d\d\s)[РP][МM](?![^\W\d_])"), "PM"), (re.compile(r"(?<=\d\d\s)[АA][МM](?![^\W\d_])"), "AM"),
 )
 
@@ -560,17 +616,57 @@ def _find_methods(flat: str, methods: list[str]) -> list[str]:
     return out
 
 
+# real files 16.12: the balance / the fee is a number right after its word, often in the middle of a line or on the
+# next line ("Kiasi Tsh10,000. Salio" / "jipya ni Tsh 25,386.", "Airtel Money bal is" / "ZMW 42.98. TID",
+# "تكلفة المعاملة 2.00 جنيهات"): that number is blanked out before the amount is looked for
+_NOT_AMOUNT_NUMBER = re.compile(
+    r"(?:\bsalio(?:\s+(?:lako|lake|jipya|la|ya|M-?Pesa|Tigo\s?Pesa|ni|is))*|\bbal(?:ance)?(?:\s+is)?|"
+    r"(?:nouveau\s+|new\s+|available\s+)?(?:solde|balance)(?:\s+(?:est|is|disponible))?|"
+    r"(?:ال)?رصيد[\u0600-\u06ff ]{0,30}?(?:هو)?|баланс|остаток|"
+    r"\bfees?\b|\bfrais\b|\bcommission\b|комисси\w*|\bada\b|\bmakato(?:\s+\w+)?|\bVAT\b|cashback used|"
+    r"رسوم[\u0600-\u06ff ]{0,15}|مصاريف[\u0600-\u06ff ]{0,15}|تكلفة[\u0600-\u06ff ]{0,15}|عمولة|"
+    # adverts of the wallets: "Cashout with EGP 5 & transfer with EGP 1", "بدل 840 جنيه", "ب 160 جنيه بدل 225"
+    r"\b(?:cash\s?out|transfer)\s+with|\bwith\s+(?=EGP)|بدل|لما تدفع)"
+    rf"[\s.:،,]*(?:{_CURRENCY}\s*)?-?{_NUM}(?:\s*{_CURRENCY})?"
+    # Dinarak: "الرصيد الحالي: .4" / ". JOD5.000" - a digit of the balance split off by OCR, the rest below
+    rf"(?:[ .]*\n[ .]*{_CURRENCY}\s*{_NUM}(?=[ .]*(?:\n|$)))?|"
+    # "EGP 5 & transfer with EGP 1" (the advert cut at the top), the balance of the account in the AvaBet header
+    rf"{_CURRENCY}\s*{_NUM}(?=\s*&\s*transfer)|(?:{_CURRENCY}\s*)?{_NUM}(?:\s*{_CURRENCY})?(?=[^\n\d]{{0,8}}AVA\s?BET)|"
+    rf"(?<=AVABET)[^\n\d]{{0,8}}(?:{_CURRENCY}\s*)?{_NUM}(?:\s*{_CURRENCY})?(?![\d.,])|"
+    # a right-to-left line: "JOD 35.493 رصيدك المتاح", "300.81 رصيدك الحالي فى اورنج كاش"
+    rf"(?:{_CURRENCY}\s*)?{_NUM}(?:\s*{_CURRENCY})?[ \t.:،,]{{0,3}}(?=(?:ال)?رصيد)", re.I)
+
+
+def _mask_not_amounts(lines: list[str]) -> list[str]:
+    text = "\n".join(lines)
+
+    def blank(m: re.Match) -> str:
+        if re.search(r"insufficient|غير كا|insuffisant|недостаточно|haitoshi", text[max(0, m.start() - 25):m.start()],
+                     re.I):
+            return m.group(0)
+        return re.sub(r"[^\n]", " ", m.group(0))
+    return _NOT_AMOUNT_NUMBER.sub(blank, text).split("\n")
+
+
 def _amount(lines: list[str]) -> str | None:
     """The amount of the operation: not the min / max hint of a form, a limit, the balance, the fee or an advert.
 
     Retest 2.12 п.1: the number after "Amount" / "بمبلغ" / "Итого" wins (the currency may be on the next line or
     be a sign Tesseract does not know, "500,00 с"); a 0 is never the amount ("مصاريف الخدمة 0 جنيه" is the fee)."""
+    lines = _mask_not_amounts(lines)
+    for i, ln in enumerate(lines[:-1]):
+        # real files 16.12: "عملية تحويل أموال ناجحة بمبلغ" / "300.00 لرقم 0103..." (Orange Cash SMS)
+        if re.search(r"(?:بمبلغ|مبلغ|amount of|\bkiasi)\W*$", ln, re.I) and not _NOT_AMOUNT_LINE.search(ln):
+            m = re.match(rf"\W*(?:({_CURRENCY[3:-1]})\s*)?({_NUM})\s*({_CURRENCY[3:-1]})?(?![\d])", lines[i + 1], re.I)
+            if m and not _zero(m.group(2)) and not _id_number(m.group(2)):
+                cur = m.group(1) or m.group(3)
+                return m.group(2) + (f" {cur}" if cur else "")
     for i, ln in enumerate(lines):
         if _NOT_AMOUNT_LINE.search(ln.split(":")[0] if ":" in ln[:25] else ln[:25]) or _balance_below(lines, i):
             continue
         for m in _AMOUNT_WORD.finditer(ln):
             number = m.group(1).strip()
-            if _zero(number) or re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number):
+            if _zero(number) or _id_number(number) or re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number):
                 continue
             cur = m.group(2)
             if not cur and i + 1 < len(lines):  # "...بمبلغ 1000.00" / "جنيه لرقم ...": the currency below
@@ -582,6 +678,12 @@ def _amount(lines: list[str]) -> str | None:
                 cur = "сом"
             before = _cur_before(m)
             return (before + number + ("" if before or not cur else f" {cur}")).strip()
+    for ln in lines:
+        # real files 16.12: an Arabic line read right to left: "-20.16 المبلغ الإجمالي" (Zain Cash, "د.أ" lost)
+        m = _AMOUNT_WORD_RTL.search(ln)
+        if m and not _zero(m.group(2)):
+            cur = m.group(1) or m.group(3)
+            return (m.group(2) + (f" {cur}" if cur else "")).strip()
     for i, ln in enumerate(lines):
         # real screens 07.12: "Итоговая сумма" / "المبلغ الإجمالي المحول" alone on a line, the number above / below
         if _AMOUNT_LABEL.search(ln) and not re.search(r"\d", ln):
@@ -598,7 +700,8 @@ def _amount(lines: list[str]) -> str | None:
         if _NOT_AMOUNT_LINE.search(ln) or _balance_below(lines, i):
             continue
         for m in _AMOUNT.finditer(ln):
-            if not _zero(m.group(1) or m.group(2) or "0"):
+            number = m.group(1) or m.group(2) or m.group(3) or "0"
+            if not _zero(number) and not _id_number(number):
                 return re.sub(r"\s+", " ", m.group(0)).strip()
     return None
 
@@ -696,6 +799,11 @@ def _cur_before(m: re.Match) -> str:
     return f"{c.group(1)} " if c else ""
 
 
+def _id_number(number: str) -> bool:
+    """A phone number / an id read next to a currency ("01282406917 جنيه, لرقم"), never an amount."""
+    return bool(re.fullmatch(r"\d{9,}", number.strip()))
+
+
 def _zero(number: str) -> bool:
     return not re.search(r"[1-9]", number)
 
@@ -706,7 +814,7 @@ def _datetime(lines: list[str]) -> str | None:
     Retest 2.12 п.7: a time without a date in the first two lines is the clock of the phone (the status bar merged
     with the title of the page: "22:27 Retirer des fonds 4G 79%"), never the time of the operation."""
     date_only = time_only = None
-    for n, ln in enumerate(lines):
+    for n, ln in enumerate(_norm_dates(ln) for ln in lines):
         for m in [*_DATE_WORDS.finditer(ln), *_DATETIME.finditer(ln)]:
             value = _swap_time(m.group(0).strip(" ,"))
             has_date = not _BARE_TIME.match(value)
@@ -720,6 +828,40 @@ def _datetime(lines: list[str]) -> str | None:
     if date_only and time_only:
         return f"{date_only} {time_only}"
     return date_only or time_only
+
+
+_REFRESH_TIMER = re.compile(r"(?:refresh status|update status|actualiser l.?[ée]tat|обновить статусы|تحديث الحالات)"
+                            r"\W{0,3}\d{1,2}:\d{2}|\d{1,2}:\d{2}\W{0,3}تحديث الحالات", re.I)
+_D = r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}"
+
+
+def _pm(m: re.Match, t: str = "t", ap: str = "ap") -> str:
+    """"(09:52 م)" = 21:52, "(01:33 ص)" = 01:33."""
+    h, mm = m.group(t).split(":")
+    if (m.group(ap) or "") in ("م", "PM", "pm") and int(h) < 12:
+        h = str(int(h) + 12)
+    elif (m.group(ap) or "") in ("ص", "AM", "am") and int(h) == 12:
+        h = "00"
+    return f"{h}:{mm}"
+
+
+def _norm_dates(ln: str) -> str:
+    """Real files 16.12: the ways a date and its time are written on AvaBet pages and receipts, brought to
+    "<date> <time>": "26.10.2026 (15:48)" / "(15:48) 26.10.2026" / "15/10/2026 )00:58(" (the requests and the
+    notifications), "(01:33 ص) 22.10.2026", "21:54 / 22/10/2026" and "22/10/2026 / 21:54" (payment inquiries),
+    "01/09/2026 | 8:03 PM" (Axis), "24/10/2026 الساعة 06:24:46" (Orange Money JO), "1/septiembre/2026"
+    (Mercado Pago), "Oct 2026, 01:52 AM 29" (the day put at the end of a right-to-left line). The timer of the
+    "refresh status" button is not a time of anything."""
+    ln = _REFRESH_TIMER.sub(" ", ln)
+    tm = r"(?P<t>\d{1,2}:\d{2})(?::\d{2})?\s*(?P<ap>[صم]|AM|PM)?"
+    ln = re.sub(rf"(?:[()]\s*)?(?:(?:(?P<ap0>[صم])|[^\w\s()]{{1,2}})\s*[()]?\s*)?{tm}\s*[^\w()]{{0,3}}[()]\s*(?P<d>{_D})",
+                lambda m: f"{m.group('d')} {_pm(m, ap='ap0' if m.group('ap0') else 'ap')}", ln)
+    ln = re.sub(rf"(?P<d>{_D})\s*[()]\s*{tm}\s*[()]", lambda m: f"{m.group('d')} {_pm(m)}", ln)
+    ln = re.sub(rf"(?P<t>\d{{1,2}}:\d{{2}})\s*/\s*(?P<d>{_D})", r"\g<d> \g<t>", ln)
+    ln = re.sub(rf"(?P<d>{_D})\s*(?:/|\||الساعة|الساعه)\s*(?P<t>\d{{1,2}}:\d{{2}})", r"\g<d> \g<t>", ln)
+    ln = re.sub(r"\b(\d{1,2})\s*([/-])\s*([^\W\d_]{3,10})\s*\2\s*(\d{4})\b", r"\1 \3 \4", ln)  # 10-Oct-2026
+    ln = re.sub(rf"^(.*?)\b((?:{_MONTHS})\.?\s+\d{{4}},?\s+{_TIME})\W*\s(\d{{1,2}})\W*$", r"\1\3 \2", ln, flags=re.I)
+    return ln
 
 
 def _swap_time(value: str) -> str:
@@ -760,7 +902,9 @@ def _error_text(lines: list[str], error_line: str) -> str:
     return _visible(keep, limit=300)
 
 
-_ADVERT = re.compile(r"enjoy a better life.*|get free transfers.*|download (?:the )?app.*", re.I)
+_ADVERT = re.compile(r"enjoy a better life.*|get free transfers.*|download (?:the )?app.*|"
+                     # real files 16.12: "تواصل معانا على الواتساب" in the advert under an Orange Cash SMS
+                     r"(?:تواصل|تتواصل) معانا[^.]{0,40}الواتساب|عن طريق الواتساب|\S*[./]\S*whatsapp\S*", re.I)
 _DIAL_HINT = re.compile(r"\bcall\b|\bdial\b|check (?:your )?balance|balance inquiry|composez|للاستعلام|اتصل|наберите",
                         re.I)
 _USSD_BUTTONS = re.compile(rf"\b{_USSD_CANCEL}\b|\b{_USSD_SEND}\b", re.I)
@@ -790,14 +934,15 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     for m in _DIGITS.finditer(flat):
         if luhn_ok(m.group(0)) and len(re.sub(r"\D", "", m.group(0))) >= 15 and not _RECEIPT.search(flat):
             return {"kind": "bank_card", "summary": "bank card"}
-    named = _find_methods(flat, methods if methods is not None else _methods())
+    mlist = methods if methods is not None else _methods()
+    named = _find_methods(flat, mlist)
     method = named[0] if named else None
     amount = _amount(lines)
     if amount and amount.startswith("$") and (re.search(r"جنيه|ج\.م|\bEGP\b", flat) or
                                               re.fullmatch(r"\$\s?\d{1,2}", amount)) \
             and not re.search(r"\bUSDT?\b|دولار|dollar", flat, re.I):
         amount = None  # real screens 07.12: "$26" is noise of a phone screen photographed at an angle (EGP SMS)
-    said = _UPLOAD_HINT.sub(" ", flat)  # "upload the screenshot of the successful transfer" is not a status
+    said = _REPORT_BUTTON.sub(" ", _UPLOAD_HINT.sub(" ", flat))  # "upload the screenshot of the successful transfer" is not a status
     status = ("failed" if _FAILED.search(said) else "successful" if _SUCCESS.search(said)
               else "pending" if _PENDING.search(said) else None)
     when = _datetime(lines)
@@ -823,7 +968,7 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
         return {"kind": "ussd_window", "summary": "a USSD pop-up window of the wallet (typed code / menu), not a "
                 "message from the wallet", "method": method}
     site_words = bool(_SITE.search(flat))  # "write to us on Telegram" on the deposit page is not a chat
-    if _CHAT_APP.search(flat) and not site_words and not (txn and amount and not _FIRST_PERSON_PAID.search(flat)):
+    if _CHAT_APP.search(plain) and not site_words and not (txn and amount and not _FIRST_PERSON_PAID.search(flat)):
         return {"kind": "chat_screenshot", "summary": "a screenshot of a chat (messenger): what people wrote "
                 "there is not a receipt from the wallet", "method": method}
     if _SENT_BY_PLAYER.search(flat) and amount:
@@ -843,11 +988,27 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
         return {"kind": "avabet_page", "summary": "a bet (bet details / bet history) on the AvaBet site: it is "
                 "not a payment, a receipt or a request; the stake and the winnings are not a deposit or a withdrawal",
                 "page": "bet"}
+    if site and (_INQUIRY.search(flat) or (_HISTORY.search(flat) and not error_line) or _NOTICES.search(flat)):
+        inquiry = bool(_INQUIRY.search(flat))
+        op = next((v for ln in lines if inquiry and _OP_DATE_LINE.search(ln) and (v := _datetime([ln, ln, ln]))
+                   and not _BARE_TIME.match(v)), None)
+        page = "inquiry" if inquiry else "history" if _HISTORY.search(flat) else "notifications"
+        return {"kind": "avabet_page", "summary": {
+                    "inquiry": "a payment inquiry on the AvaBet site (the player's appeal about a payment and its "
+                               "state); the amount and the date are of the payment the inquiry is about",
+                    "history": "the history of operations of the AvaBet account (a list; the amount and the time "
+                               "are of the latest line)",
+                    "notifications": "the notifications of the AvaBet site about deposits / withdrawals (a list; the "
+                                     "amount and the time are of the latest one)"}[page],
+                "method": method if inquiry else None, "amount": amount, "datetime": op or when, "status": status,
+                "page": page, "screen_text": _visible(lines)}
+    if site and _UNPAID.search(flat):
+        topic = "deposit"  # "لديك طلب شحن حساب غير مدفوع" under the tabs "الإيداع / سحب الاموال"
     if site and _REQUESTS.search(flat) and (status or amount):
         # retest 11.12: the list of requests with one "Rejected" among them is the list, not an error message
         return {"kind": "withdrawal_request" if topic != "deposit" else "avabet_page",
                 "summary": f"the list of {topic or 'withdrawal'} requests in the AvaBet history",
-                "method": method, "amount": amount, "datetime": when, "status": status, "page": topic}
+                "method": _page_method(lines, named, mlist), "amount": amount, "datetime": when, "status": status, "page": topic}
     if _REGISTERED.search(flat) and not (txn and amount):
         return {"kind": "avabet_page", "summary": "the AvaBet screen 'registration completed': the account is "
                 "created, there is no payment on it", "page": "registration", "screen_text": _visible(lines)}
@@ -861,7 +1022,7 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
         if _REQUESTS.search(flat) and (status or amount):  # the list of requests in the AvaBet history
             return {"kind": "withdrawal_request" if topic != "deposit" else "avabet_page",
                     "summary": f"the list of {topic or 'withdrawal'} requests in the AvaBet history",
-                    "method": method, "amount": amount, "datetime": when, "status": status, "page": topic}
+                    "method": _page_method(lines, named, mlist), "amount": amount, "datetime": when, "status": status, "page": topic}
         if len(named) >= 2 and not status and not amount:  # п.1: the page to choose a method, no request on it
             return {"kind": "avabet_page", "summary": f"the AvaBet page to choose a {topic or 'payment'} method "
                     f"(methods listed: {', '.join(named[:8])}); there is no request and no receipt on it",
@@ -876,13 +1037,13 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
                     "no request, no amount and no status on it", "method": method, "page": topic}
         if topic == "withdrawal":
             return {"kind": "withdrawal_request", "summary": "a withdrawal request on the AvaBet site",
-                    "method": method, "amount": amount, "datetime": when, "status": status, "page": topic}
+                    "method": _page_method(lines, named, mlist), "amount": amount, "datetime": when, "status": status, "page": topic}
         # п.2: the AvaBet deposit page ("Pending", the number for the transfer) is not a receipt from the wallet
         return {"kind": "avabet_page", "summary": f"a {topic or 'payment'} page / request on the AvaBet site "
                 "itself, not a receipt or SMS from the wallet", "method": method, "amount": amount,
                 "status": status, "page": topic, "screen_text": _visible(lines)}
 
-    if not amount and not status and len(named) >= 2:
+    if not amount and not status and len(named) >= 2 and not txn:
         # retest 2.12 п.1: a list of methods (the cashier page without the logo / known titles): no request on it
         return {"kind": "avabet_page", "summary": f"a page with the list of {topic or 'payment'} methods "
                 f"(methods listed: {', '.join(named[:8])}); there is no request, no receipt, no amount and no time "
