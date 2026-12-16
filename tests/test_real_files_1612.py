@@ -190,3 +190,23 @@ def test_lost_decimal_point_and_tiny_amounts():
     assert _lost_point("25000 ج.م", "250.00 EGP") and not _lost_point("250.00", "25000.00")
     assert not _lost_point("200 EGP", "2.00 EGP")  # too short to tell
     assert _tiny_amount("5") and _tiny_amount("3 جنيه") and not _tiny_amount("200 EGP")
+
+
+def test_both_models_read_each_box():
+    from support_bot.privacy.rapid import mix_box
+    # the Arabic model lost the Latin amount: it is added from the Latin reading of the same box
+    assert mix_box("تم رفض إيداع بمبلغ عبر", 0.9, "X EGP 500.00 l &l! re", 0.8) == "تم رفض إيداع بمبلغ عبر EGP 500.00"
+    # the single digit the Arabic model kept of "298.00" is dropped
+    assert mix_box("9جنيه، لرقم", 0.9, "298.00", 0.9) == "جنيه، لرقم 298.00"
+    # a box without Arabic words is the Latin reading
+    assert mix_box("006 EGP", 0.7, "900 EGP", 0.95) == "900 EGP"
+
+
+def test_amount_rules_from_the_last_files():
+    assert _amount(["تم تحويل مبلغ", "جم الىرقم 200.00", "01156017589بنجاح"]) == "200.00"
+    assert _amount(["تفاصيل الحركة", "المبلغ الإجمالي i.-5.16", "الرصيد بعد الحركة 1.331"]) == "5.16"
+    assert _amount(["Orange Money", "7:50:19 AM Oct 22,2026", "5.000", "0.000", "5.000"]) == "5.000"
+    # the history: the first operation, not the next line after a line with its own time
+    history = ["05:31 ص تم باستخدام \"مدفوعات مبلغ", "الدفع: 3000.00 EGP اكتملت", "5 ص @ باستخدام مبلغ",
+               "الدفع: 1000.00 EGP"]
+    assert _amount(history) != "1000.00"

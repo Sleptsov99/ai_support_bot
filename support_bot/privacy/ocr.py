@@ -168,8 +168,8 @@ _NOT_AMOUNT_LINE = re.compile(rf"{_FORM_HINT.pattern}|limit|lim[ií]te|balance|\
 # "Amount: 1000.00" / "بمبلغ 1000.00" (the currency on the next line) / "Итого 500,00 с": the number after the word
 # is the amount even without a currency code next to it
 _AMOUNT_WORD = re.compile(r"(?:\bamount\b|\btotal\b|\bsum\b|\bmontant\b|\bmonto\b|\bimporte\b|\bkiasi\b|"
-                          r"\bjumla\b|\bсумма\b|\bитого\b|\bpayment of\b|المبلغ|بمبلغ|بملغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
-                          r"оплаты|платежа|المدفوع)?\s*[:：]?\s*(?:(?:{c})\s*)?(?:-\s*)?({n})(?:\s*({c}|с|сом)"
+                          r"\bjumla\b|\bсумма\b|\bитого\b|\bpayment of\b|المبلغ الإجمالي|المبلغ الاجمالي|المبلغ|بمبلغ|بملغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
+                          r"оплаты|платежа|المدفوع)?\s*[:：]?\s*(?:(?:{c})\s*)?(?:[a-zA-Z]{{0,2}}\.(?=-))?(?:-\s*)?({n})(?:\s*({c}|с|сом)"
                           r"(?![^\W\d_]))?".format(c=_CURRENCY[3:-1], n=_NUM), re.I)
 _AMOUNT_WORD_RTL = re.compile(r"(?:({c})\s*)?-?\s?({n})\s*({c})?\s*(?:المبلغ الإجمالي|المبلغ الاجمالي|المبلغ)\W*$"
                              .format(c=_CURRENCY[3:-1], n=_NUM), re.I)
@@ -393,18 +393,28 @@ class OcrReader:
         # "-5.000F" of Wave, "-4 900 FCFA", the date of a small PDF receipt. The Latin model reads numbers best; on an
         # Arabic or Cyrillic screen the model of that script runs after it for what is still missing. The Arabic model
         # loses and turns numbers around ("900" -> "006"), so an amount from it counts only if another pass saw it too
-        for script in dict.fromkeys(("latin", rapid.script_of(text))):
+        script_ = rapid.script_of(text)
+        passes = [("latin", 1)] + ([(script_, 1)] if script_ != "latin" else []) + \
+            ([("arabic", 2)] if script_ == "arabic" else [])
+        engine_texts = ""
+        for script, scale in passes:
             kind = info.get("kind")
             tiny = _tiny_amount(info.get("amount"))
             if not ((kind in ("payment_receipt", "withdrawal_request")
                      and not (info.get("amount") and info.get("datetime") and not tiny) or kind in ("photo", "other"))
                     and rapid.available()):
                 break
-            text2 = await rapid.read_text(data, self.timeout, script)
+            text2 = await rapid.read_text(data, self.timeout, script, scale)
             info2 = parse_ocr(text2, self.methods) if text2 else {}
+            if script == "latin":
+                engine_texts += "\n" + (text2 or "")
             if script == "arabic" and info2.get("amount"):
-                digits = re.sub(r"\D", "", str(info2["amount"]).translate(_INDIC))
-                if len(digits) < 2 or digits[0] == "0" or digits not in re.sub(r"\D", "", text.translate(_INDIC)):
+                amount2 = str(info2["amount"]).translate(_INDIC)
+                digits = re.sub(r"\D", "", amount2)
+                # "400.00 جنيه" with its decimals and currency is read whole; a bare "006" may be turned around
+                if len(digits) < 2 or digits[0] == "0" or not (
+                        digits in re.sub(r"\D", "", (text + engine_texts).translate(_INDIC))
+                        or re.fullmatch(r"[1-9]\d{0,5}[.,]\d{2,3}\s*[^\d\s]\S*", amount2)):
                     info2.pop("amount")
             if info2.get("kind") in ("payment_receipt", "withdrawal_request", "error_screen", "avabet_page") \
                     and kind in ("photo", "other") and _rank(info2) > _rank(info) + 1:
@@ -702,13 +712,19 @@ def _amount(lines: list[str]) -> str | None:
             if m and not _zero(m.group(2)) and not _id_number(m.group(2)):
                 cur = m.group(1) or m.group(3)
                 return m.group(2) + (f" {cur}" if cur else "")
+            # "تم تحويل مبلغ" / "جم الىرقم 200.00" (e& money, the currency and "to" before the number)
+            m = re.search(r"(?<![\d.,])([1-9]\d{0,5}[.,]\d{2})(?![\d.,])", lines[i + 1])
+            if m and re.search(r"ج\.?م|جنيه|EGP|الى|إلى", lines[i + 1]) and not re.search(r"\d", ln):
+                return m.group(1)
     for i, ln in enumerate(lines):
         if _NOT_AMOUNT_LINE.search(ln.split(":")[0] if ":" in ln[:25] else ln[:25]) or _balance_below(lines, i):
             continue
         for m in _AMOUNT_WORD.finditer(ln):
             number = m.group(1).strip()
             if _zero(number) or _id_number(number) or (
-                    re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number) and not m.group(2)):
+                    re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number) and not m.group(2)
+                    and (m.group(0).startswith("تم تحويل") or re.search(r"[./-]\d+[./-]", number)
+                         or not re.search(r"المبلغ|amount|montant|monto|сумма|kiasi", m.group(0), re.I))):
                 # "12.10" after "تم تحويل" can be a date; "60.00 ج.م" with its currency is the amount
                 continue
             cur = m.group(2)
@@ -746,6 +762,12 @@ def _amount(lines: list[str]) -> str | None:
             number = m.group(1) or m.group(2) or m.group(3) or "0"
             if not _zero(number) and not _id_number(number):
                 return re.sub(r"\s+", " ", m.group(0)).strip()
+    # real files 16.12 (Orange Money JO PDF): the labels are lost, "5.000 / 0.000 / 5.000" stay - the amount and the
+    # total are the same number, the fee is 0
+    alone = [m.group(1) for ln in lines if (m := re.fullmatch(r"\W*(\d{1,6}[.,]\d{2,3})\W*", ln)) and not _zero(m.group(1))]
+    twice = [x for x in dict.fromkeys(alone) if alone.count(x) >= 2]
+    if len(twice) == 1:
+        return twice[0]
     return None
 
 

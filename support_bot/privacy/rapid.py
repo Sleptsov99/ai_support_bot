@@ -21,6 +21,7 @@ _ENGINES: dict[str, object] = {}
 _FAILED: set[str] = set()
 SCRIPTS = ("arabic", "cyrillic")
 # PaddleOCR keeps these runs in reading order when it turns an Arabic line (read right to left) around
+_INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _LTR_RUN = re.compile(r"[a-zA-Z0-9\u0660-\u0669\u06f0-\u06f9 :*./%+,@_#$-]")
 _LOCK: dict[int, asyncio.Semaphore] = {}
 
@@ -85,6 +86,9 @@ def _engine(script: str = "latin"):
                 cfg.update(model_path=model, keys_path=_keys(keys), intra_op_num_threads=threads,
                            inter_op_num_threads=1)
                 eng.text_recognizer = TextRecognizer(cfg)
+            # real files 16.12: the angle classifier turns a short number box upside down ("900" read as "006"); the
+            # screenshots are upright, a picture lying on its side is turned by the OCR variants before
+            eng.use_angle_cls = os.environ.get("OCR_RAPID_ANGLE", "0") == "1"
             _ENGINES[script] = eng
         except Exception as exc:  # a broken install or model must never break the bot
             log.warning("rapidocr %s unavailable: %r", script, exc)
@@ -138,7 +142,48 @@ def lines_from_boxes(result, rtl: bool = False) -> str:
     return "\n".join(out)
 
 
-def _read(data: bytes, script: str = "latin") -> str | None:
+_NUMBER_TOKEN = re.compile(r"(?:[A-Z]{3}\s?)?\d[\d.,]*\d(?:\s?[A-Z]{3}\b)?")
+_ARABIC_LETTERS = re.compile("[\u0621-\u064a]{2}")
+
+
+def mix_box(ar: str, ar_conf: float, la: str, la_conf: float) -> str:
+    """One box read by both models. The Arabic model loses or turns around Latin numbers ("تم رفض إيداع بمبلغ عبر"
+    for "... بمبلغ EGP 500.00 عبر"), the Latin model cannot read Arabic letters: Arabic words come from the first,
+    numbers that only the Latin model saw are added, and a box without Arabic words is the Latin reading."""
+    if not _ARABIC_LETTERS.search(ar):
+        return la if la_conf >= 0.5 or ar_conf < la_conf else ar
+    digits = re.sub(r"\D", "", ar.translate(_INDIC_DIGITS))
+    extra = [t for t in _NUMBER_TOKEN.findall(la) if len(re.sub(r"\D", "", t)) >= 2
+             and re.sub(r"\D", "", t) not in digits]
+    if not extra or la_conf < 0.5:
+        return ar
+    # "9جنيه" next to the Latin "298.00": the single digit is what the Arabic model kept of the number
+    ar = re.sub(r"(?<![\d\u0660-\u0669.,])[0-9\u0660-\u0669](?![\d\u0660-\u0669.,])", "", ar)
+    return " ".join([ar, *extra])
+
+
+def _mixed(ar_eng, la_eng, img) -> list:
+    """Real files 16.12: the boxes found once, each one read by the Arabic and by the Latin model."""
+    boxes, _ = ar_eng.text_detector(img)
+    if boxes is None or len(boxes) < 1:
+        return []
+    boxes = ar_eng.sorted_boxes(boxes)
+    crops = ar_eng.get_crop_img_list(img, boxes)
+    if ar_eng.use_angle_cls:
+        crops, _, _ = ar_eng.text_cls(crops)
+    ar, _ = ar_eng.text_recognizer(crops)
+    la, _ = la_eng.text_recognizer(crops)
+    out = []
+    for box, (a_text, a_conf), (l_text, l_conf) in zip(boxes, ar, la):
+        a_conf, l_conf = float(a_conf), float(l_conf)
+        if max(a_conf, l_conf) < 0.5:
+            continue
+        out.append((box.tolist(), mix_box(arabic_order(str(a_text)), a_conf, str(l_text), l_conf),
+                    max(a_conf, l_conf)))
+    return out
+
+
+def _read(data: bytes, script: str = "latin", scale: int = 1) -> str | None:
     eng = _engine(script)
     if eng is None:
         return None
@@ -149,24 +194,33 @@ def _read(data: bytes, script: str = "latin") -> str | None:
         from PIL import Image, ImageOps
 
         im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-        result, _ = eng(np.array(im)[:, :, ::-1])  # RGB -> BGR (OpenCV order)
-        if eng is _ENGINES.get("arabic"):
-            result = [(box, arabic_order(str(text)), conf) for box, text, conf in result or ()]
-            return lines_from_boxes(result, rtl=True)
+        limit = int(os.environ.get("OCR_RAPID_MAX_SIDE", "3200"))
+        if scale == 1 and max(im.size) > limit:  # a 4000x3000 phone photo: the same text in a quarter of the time
+            k = limit / max(im.size)
+            im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
+        if scale > 1:  # small screenshots: the Arabic model reads small letters and digits better twice as big
+            if max(im.size) * scale > 3200:
+                return None
+            im = im.resize((im.width * scale, im.height * scale), Image.LANCZOS)
+        img = np.array(im)[:, :, ::-1]  # RGB -> BGR (OpenCV order)
+        latin = _engine("latin")
+        if eng is _ENGINES.get("arabic") and latin is not None and latin is not eng:
+            return lines_from_boxes(_mixed(eng, latin, img), rtl=True)
+        result, _ = eng(img)
         return lines_from_boxes(result)
     except Exception as exc:
         log.warning("rapidocr failed: %r", exc)
         return None
 
 
-async def read_text(data: bytes, timeout: float = 20, script: str = "latin") -> str | None:
+async def read_text(data: bytes, timeout: float = 20, script: str = "latin", scale: int = 1) -> str | None:
     loop = asyncio.get_running_loop()
     sem = _LOCK.get(id(loop))
     if sem is None:
         sem = _LOCK[id(loop)] = asyncio.Semaphore(int(os.environ.get("OCR_RAPID_CONCURRENCY", "2")))
     async with sem:
         try:
-            return await asyncio.wait_for(asyncio.to_thread(_read, data, script), timeout)
+            return await asyncio.wait_for(asyncio.to_thread(_read, data, script, scale), timeout)
         except asyncio.TimeoutError:
             log.warning("rapidocr timed out")
             return None
