@@ -54,7 +54,17 @@ message marked as a draft or typed by the player himself (an outgoing message of
 Fill amount, method, datetime, status ONLY with what is actually written on a receipt or a request, never guess:
 the minimum / maximum hint, amount buttons and fields of a form, a limit or the balance are NOT the amount; the
 clock of the phone in the status bar at the top is NOT the time of the operation. If the picture is unreadable,
-kind = "other" and summary = "unreadable"."""
+kind = "other" and summary = "unreadable".
+Real screens of the testers (16.12): the timer next to "Refresh status" / "تحديث الحالات" / "Обновить статусы"
+(00:09) is NOT a time: the time of a request is the one next to its date, often in brackets ("26.10.2026 (15:48)").
+In a list (several SMS, requests, notifications, history lines) take the amount and time of the latest item.
+A fee ("رسوم" / "تكلفة المعاملة" / "Frais" / "Ada" / "Комиссия"), the balance ("رصيد" / "Salio" / "bal is" /
+"solde"), an advert in the SMS ("بدل 840 جنيه", "Cashout with EGP 5"), a phone number are NOT the amount.
+Read Arabic-Indic digits (٤٠٢٠ = 4020, ١٣/١٠/٢٠٢٦ = 13/10/2026) and write them with 0-9.
+A payment inquiry of the AvaBet site ("استفسارات الدفع", "Payment queries", "Обращение №"), the history of
+operations and the list of notifications of the site are avabet_page: amount and datetime are of the payment the
+inquiry is about ("transaction date"), not of the inquiry itself. On a withdrawal page the logos of the methods
+(MBank, Wave, Airtel...) are what may be chosen: the method of a request is only the one on its own line."""
 
 TEXT_PROMPT = IMAGE_PROMPT.replace("You read a screenshot", "You read the text of a PDF file (usually a bank or "
                                    "wallet receipt)").replace("the picture", "the text")
