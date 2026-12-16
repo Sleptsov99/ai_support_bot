@@ -161,3 +161,32 @@ def test_rapid_arabic_line_is_turned_to_reading_order_and_keeps_latin_and_number
     boxes = [([[200, 10], [300, 10], [300, 30], [200, 30]], "المبلغ", 0.9),
              ([[10, 12], [90, 12], [90, 28], [10, 28]], "50 EGP", 0.9)]
     assert lines_from_boxes(boxes, rtl=True) == "المبلغ 50 EGP"
+
+
+def test_orange_money_jo_date_from_the_reference():
+    sms = ("تمت عملية التحويل المالي الى المحفظة\n9 بمبلغ 1 دينار بتاريخ\n06 06:24:46 PM‏ بالرقم\nالمرجعي\n"
+           "OJM-PAY-202610241824465903471‏\nرصيد المحفظة المتاح هو 9.159\nدينار أردني شكراً لاستخدامك Orange Money")
+    assert parse_ocr(sms)["datetime"] == "24/10/2026 18:24:46"
+    split = "تمت عملية التحويل المالي\n2 دينار بتاريخ\nPM 03:37:35\nOJM-PAY-202610221‏\n53735043345437292\nOrange Money"
+    assert parse_ocr(split)["datetime"].startswith("22/10/2026 15:37")
+
+
+def test_an_amount_with_its_currency_after_the_verb_is_not_a_date():
+    sms = "e& money\nتم تحويل مبلغ 60.00 ج.م الى\nرقم 01130232445 بنجاح.\nرسوم التحويل 1.00 جنيه."
+    assert parse_ocr("CD ии Tl 8 $ © .0 2\n" + sms)["amount"] == "60.00 ج.م"
+
+
+def test_avabet_notifications_misspelled_amount_word_and_rtl_amount_lines():
+    page = ("AVABET\nرسائل\n15/10/2026 )00:58(\nتمرفض إيداع بمبلغ 51.00 JOD عبر الدفع الإلكتروني\n"
+            "عبر الدفع الإلكتروني (نجاح)! JOD 50.00 استلام المبلغ\n9 (01:10) 13/10/2026")
+    assert _amount(page.splitlines()) == "51.00 JOD"
+    assert _amount(["تم إستكمال التحويل إلكتروني بملغ 1000.00 EGP"]) == "1000.00 EGP"
+    assert parse_ocr("رسائل\n(> 02:14) 29.09.2026\nطلب السحب (الناجح!)\n")["datetime"] == "29.09.2026 14:14"
+    assert parse_ocr("رسائل\n(so 12:56) 01.11.2026\nتم رفض إيداع EGP 300.00 عبر الدفع الإلكتروني (رفض!)")["datetime"] == "01.11.2026 00:56"
+
+
+def test_lost_decimal_point_and_tiny_amounts():
+    from support_bot.privacy.ocr import _lost_point, _tiny_amount
+    assert _lost_point("25000 ج.م", "250.00 EGP") and not _lost_point("250.00", "25000.00")
+    assert not _lost_point("200 EGP", "2.00 EGP")  # too short to tell
+    assert _tiny_amount("5") and _tiny_amount("3 جنيه") and not _tiny_amount("200 EGP")

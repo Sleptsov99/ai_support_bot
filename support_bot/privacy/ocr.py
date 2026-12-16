@@ -168,7 +168,7 @@ _NOT_AMOUNT_LINE = re.compile(rf"{_FORM_HINT.pattern}|limit|lim[ií]te|balance|\
 # "Amount: 1000.00" / "بمبلغ 1000.00" (the currency on the next line) / "Итого 500,00 с": the number after the word
 # is the amount even without a currency code next to it
 _AMOUNT_WORD = re.compile(r"(?:\bamount\b|\btotal\b|\bsum\b|\bmontant\b|\bmonto\b|\bimporte\b|\bkiasi\b|"
-                          r"\bjumla\b|\bсумма\b|\bитого\b|\bpayment of\b|المبلغ|بمبلغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
+                          r"\bjumla\b|\bсумма\b|\bитого\b|\bpayment of\b|المبلغ|بمبلغ|بملغ|مبلغ|قيمة|قيمه|تم تحويل)\s*(?:paid|payé|pagado|"
                           r"оплаты|платежа|المدفوع)?\s*[:：]?\s*(?:(?:{c})\s*)?(?:-\s*)?({n})(?:\s*({c}|с|сом)"
                           r"(?![^\W\d_]))?".format(c=_CURRENCY[3:-1], n=_NUM), re.I)
 _AMOUNT_WORD_RTL = re.compile(r"(?:({c})\s*)?-?\s?({n})\s*({c})?\s*(?:المبلغ الإجمالي|المبلغ الاجمالي|المبلغ)\W*$"
@@ -395,8 +395,9 @@ class OcrReader:
         # loses and turns numbers around ("900" -> "006"), so an amount from it counts only if another pass saw it too
         for script in dict.fromkeys(("latin", rapid.script_of(text))):
             kind = info.get("kind")
+            tiny = _tiny_amount(info.get("amount"))
             if not ((kind in ("payment_receipt", "withdrawal_request")
-                     and not (info.get("amount") and info.get("datetime")) or kind in ("photo", "other"))
+                     and not (info.get("amount") and info.get("datetime") and not tiny) or kind in ("photo", "other"))
                     and rapid.available()):
                 break
             text2 = await rapid.read_text(data, self.timeout, script)
@@ -414,6 +415,11 @@ class OcrReader:
                 for key in ("amount", "datetime", "status"):
                     if not info.get(key) and info2.get(key):
                         info[key] = info2[key]
+                if info.get("amount") and info2.get("amount") and _lost_point(info["amount"], info2["amount"]):
+                    info["amount"] = info2["amount"]  # "25000 ج.م" for "250.00": Tesseract lost the point
+                if tiny and info2.get("amount") and not _tiny_amount(info2["amount"]):
+                    # "5" for "200 EGP" (InstaPay): one digit left of a big heading; the other engine read it whole
+                    info["amount"] = info2["amount"]
                 text = text + "\n" + text2
         # 16.12: what only an extra pass found (a heading, a contrasted copy, the second engine), or a screen with
         # several SMS, is a guess: the bot shows it to the player and asks «is that right?» before it goes to the card
@@ -689,7 +695,8 @@ def _amount(lines: list[str]) -> str | None:
     lines = _mask_not_amounts(lines)
     for i, ln in enumerate(lines[:-1]):
         # real files 16.12: "عملية تحويل أموال ناجحة بمبلغ" / "300.00 لرقم 0103..." (Orange Cash SMS)
-        if re.search(r"(?:بمبلغ|مبلغ|amount of|\bkiasi)\W*$", ln, re.I) and not _NOT_AMOUNT_LINE.search(ln):
+        if re.search(r"(?:بمبلغ|مبلغ|amount of|\bkiasi)\W*$", ln, re.I) and not _NOT_AMOUNT_LINE.search(ln) \
+                and not re.search(r"\d{2}", ln):  # "JOD 50.00 استلام المبلغ" (RTL): the amount is on this line
             m = re.match(rf"\W*(?:({_CURRENCY[3:-1]})\s*)?({_NUM})\s*({_CURRENCY[3:-1]})?(?![\d])", lines[i + 1], re.I)
             if m and not _zero(m.group(2)) and not _id_number(m.group(2)):
                 cur = m.group(1) or m.group(3)
@@ -699,7 +706,9 @@ def _amount(lines: list[str]) -> str | None:
             continue
         for m in _AMOUNT_WORD.finditer(ln):
             number = m.group(1).strip()
-            if _zero(number) or _id_number(number) or re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number):
+            if _zero(number) or _id_number(number) or (
+                    re.fullmatch(r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?", number) and not m.group(2)):
+                # "12.10" after "تم تحويل" can be a date; "60.00 ج.م" with its currency is the amount
                 continue
             cur = m.group(2)
             if not cur and i + 1 < len(lines):  # "...بمبلغ 1000.00" / "جنيه لرقم ...": the currency below
@@ -878,6 +887,33 @@ def _pm(m: re.Match, t: str = "t", ap: str = "ap") -> str:
     return f"{h}:{mm}"
 
 
+_HAS_DATE = re.compile(r"\d{1,2}\s*[./-]\s*\d{1,2}|20\d\d|[A-Za-z\u0600-\u06ff\u0400-\u04ff]{3}")
+_REF_DATE = re.compile(r"OJM\W{0,3}PAY\W{0,3}(20[2-3]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])([01]\d|2[0-3])([0-5]\d)([0-5]\d)?",
+                       re.I)
+
+
+def _lost_point(a, b) -> bool:
+    """The same digits, but only b has the decimal point: "25000" / "250.00"."""
+    da, db = (re.sub(r"\D", "", str(x).translate(_INDIC)) for x in (a, b))
+    num_a = re.search(r"\d[\d.,]*", str(a).translate(_INDIC))
+    return da == db and len(da) >= 4 and bool(re.search(r"[.,]\d{2}(?!\d)", str(b))) \
+        and not (num_a and re.search(r"[.,]", num_a.group(0)))
+
+
+def _tiny_amount(amount) -> bool:
+    """One digit: what is left of a big amount heading Tesseract broke ("5" for "200 EGP")."""
+    return bool(amount) and len(re.sub(r"\D", "", str(amount).translate(_INDIC))) < 2
+
+
+def _date_from_reference(text: str, when: str | None) -> str | None:
+    flat = re.sub(r"(?<=\d)[\s\u200e\u200f\u202a-\u202e]+(?=\d)", "", re.sub(r"[\u200e\u200f\u202a-\u202e]", "", text))
+    m = _REF_DATE.search(flat)
+    if not m:
+        return None
+    y, mo, d, h, mi, sec = m.groups()
+    return f"{d}/{mo}/{y} {h}:{mi}" + (f":{sec}" if sec else "")
+
+
 def _norm_dates(ln: str) -> str:
     """Real files 16.12: the ways a date and its time are written on AvaBet pages and receipts, brought to
     "<date> <time>": "26.10.2026 (15:48)" / "(15:48) 26.10.2026" / "15/10/2026 )00:58(" (the requests and the
@@ -886,6 +922,9 @@ def _norm_dates(ln: str) -> str:
     (Mercado Pago), "Oct 2026, 01:52 AM 29" (the day put at the end of a right-to-left line). The timer of the
     "refresh status" button is not a time of anything."""
     ln = _REFRESH_TIMER.sub(" ", ln)
+    # the notifications: "(م 02:14)" read right to left comes as "(> 02:14)", "(ص 12:56)" as "(so 12:56)"
+    ln = re.sub(r"\(\s*>\s*(?=\d{1,2}:\d{2}\s*\))", "(م ", ln)
+    ln = re.sub(r"\(\s*so\s+(?=\d{1,2}:\d{2}\s*\))", "(ص ", ln)
     tm = r"(?P<t>\d{1,2}:\d{2})(?::\d{2})?\s*(?P<ap>[صم]|AM|PM)?"
     ln = re.sub(rf"(?:[()]\s*)?(?:(?:(?P<ap0>[صم])|[^\w\s()]{{1,2}})\s*[()]?\s*)?{tm}\s*[^\w()]{{0,3}}[()]\s*(?P<d>{_D})",
                 lambda m: f"{m.group('d')} {_pm(m, ap='ap0' if m.group('ap0') else 'ap')}", ln)
@@ -1093,6 +1132,10 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     if kind == "other" and not (method or status):
         # no receipt words, no payment method, no status: whatever digits OCR found are noise, not an amount
         return {"kind": "photo", "summary": "no receipt, payment screen or error message: no payment text on it"}
+    if kind == "payment_receipt" and (when is None or not _HAS_DATE.search(when)):
+        # real files 16.12 (Orange Money JO): the date is lost on the SMS, but the reference "OJM-PAY-20261024182446…"
+        # is the date and time of the transfer
+        when = _date_from_reference(text, when) or when
     if kind == "payment_receipt" and status is None and amount and (txn or direction == "outgoing"):
         status = "successful"  # "تم تحويل 300 جنيه لرقم ..." / "Umetuma TSh 5,000": the SMS confirms a done transfer
     error = None
