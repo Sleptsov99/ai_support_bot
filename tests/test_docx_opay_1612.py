@@ -40,15 +40,16 @@ def doc() -> list[dict]:
              "attributes": [{"$type": "DocumentAttributeFileName", "name": "withdrawal_complaint.docx"}]}]
 
 
+@pytest.mark.parametrize("country", ["NG", "EG"])  # 16.12: the demo chat was opened as Egypt, OPay is a NG method
 @pytest.mark.parametrize("words", [None, "my withdrawal did not arrive"])
-async def test_the_word_complaint_is_not_asked_again(h: Harness, words):
+async def test_the_word_complaint_is_not_asked_again(h: Harness, words, country):
     h.engine.media_reader = MediaReader(Uploads({"d": DOCX}), OcrReader())
     h.engine._clock = lambda: NOW
     calls = record(h)
-    await h.send(set_chat(), msg(words, media=doc(), country="NG", language="en"))
+    await h.send(set_chat(), msg(words, media=doc(), country=country, language="en"))
     p = (await h.dialogue()).payment
     assert p and p.kind == "withdrawal"
-    assert p.details["wallet"] == "ends with 6543 (from the receipt)"
+    assert p.details["wallet"] == "ends with 6543 (from the receipt)" and p.details["method"] == "OPay"
     assert p.details["amount"].startswith("5000") and p.details["paid_at"].startswith("27.11.2026")
     assert not [c for c in calls if c.task is Task.COLLECT_PAYMENT_DETAILS]  # nothing asked again
     assert calls[-1].task is Task.HANDOFF and "6543" in l1_note(h)

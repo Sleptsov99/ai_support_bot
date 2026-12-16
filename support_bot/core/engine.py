@@ -1326,8 +1326,11 @@ class Engine:
 
         methods = self._geo_methods(d)
         method = p.details.get("method")
+        from_file = bool(method and p.receipt_fields.get("method")
+                         and _method_key(str(method)) == _method_key(str(p.receipt_fields["method"])))
         if method and methods and method not in methods and not p.method_clarified \
-                and method not in (OTHER_METHOD, RECEIPT_METHOD):
+                and method not in (OTHER_METHOD, RECEIPT_METHOD) and not from_file:
+            # 16.12 (DOCX OPay in a chat of another GEO): a method read in the file itself is not asked again
             # п.6: the user's words did not match a method of the GEO -> clarify with buttons, once
             p.method_clarified = True
             p.details["method_user_words"] = method
