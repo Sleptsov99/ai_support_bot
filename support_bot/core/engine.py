@@ -120,7 +120,7 @@ FAILED_PAYMENT_KB = {
 BROKEN_CHAR = "\ufffd"  # U+FFFD, what is left of a character the model could not encode
 SYSTEM_BUTTONS_ONLY = {Task.COLLECT_PAYMENT_DETAILS, Task.ASK_WAIT_TIME, Task.CLARIFY_WAIT_TIME,
                        Task.CLARIFY_PAYMENT_KIND, Task.ASK_RESOLVED, Task.CLARIFY_PAYMENT_TOPIC,
-                       Task.MEDIA_UNREADABLE}
+                       Task.MEDIA_UNREADABLE, Task.CONFIRM_RECEIPT}
 # Retest 30.11 п.8: deposit or withdrawal in the user's own words (not in the "[attached ...]" descriptions)
 _DEPOSIT_WORDS = re.compile(
     r"deposit|top ?up|topped|إيداع|ايداع|الايداع|الإيداع|شحن|اشحن|شحنت|dépôt|déposé|recharg|depósito|депозит|"
@@ -215,6 +215,7 @@ FALLBACK_TEXTS = {
     Task.MEDIA_UNREADABLE: "The file did not open. Could you send it again as a screenshot or photo, or describe "
                            "the problem in text?",
     Task.CLARIFY_PAYMENT_TOPIC: "Is it about a deposit or a withdrawal?",
+    Task.CONFIRM_RECEIPT: "Is that what your receipt shows?",
     Task.RISK_GUEST: "Thank you for telling me. You can block your account or take a break: write to block@ava.bet "
                      "from the e-mail of your account. Limits and self-exclusion are also in the Responsible Gaming "
                      "section of your profile.",
@@ -296,6 +297,7 @@ class _Ctx:
     media_read: bool = False  # the files went through the server reader (MediaReader)
     ask_topic: bool = False  # retest 30.11 п.8: a receipt, and neither the words nor the receipt say which kind
     mismatch: str | None = None  # the receipt differs from what the user wrote (amount / date): ask once
+    receipt_check: str | None = None  # 16.12: the Yes / No button under «on the receipt I see X - is that right?»
     bad_wallet: tuple | None = None  # (what the player wrote, WalletCheck): not a number of the method (11.12 п.5)
     play: str | None = None  # retest 2.12: a wording from the table with a fixed answer (playbook.py)
     play_forced: bool = False  # ...chosen with a button (always played, whatever the bot was waiting for)
@@ -482,7 +484,8 @@ class Engine:
         ctx = _Ctx(d=d, text=model_text, media=media, reply_to=last.message_id, analysis=analysis, pivot=pivot,
                    kind_answer=forced.get("payment_kind"), not_receipt=not_receipt, seen=tuple(seen),
                    media_read=bool(media) and self.media_reader is not None, ask_topic=ask_topic,
-                   play=play, play_forced=bool(forced.get("play")), words=user_words)
+                   play=play, play_forced=bool(forced.get("play")), words=user_words,
+                   receipt_check=forced.get("receipt_check"))
         self._remember_receipt(d, tuple(seen), media, duplicate)
         self._update_language(ctx, from_text=bool(typed_text) and not variant)
         if d.persona is None:
@@ -942,7 +945,8 @@ class Engine:
         switched = a.category is not None and a.category not in (p.kind, COMPLAINT.key) and a.signal == "new_request"
         if switched:
             return False
-        return bool(a.payment_issue) or d.awaiting in ("wait_time", "payment_details") or p.over_threshold
+        return bool(a.payment_issue) or d.awaiting in ("wait_time", "payment_details", "receipt_check") \
+            or p.over_threshold
 
     def _wait_range(self, d: Dialogue, a: Analysis) -> tuple[float, float] | None | str:
         """Hours since the payment as (min, max); "no_tz" if a calendar answer cannot be converted."""
@@ -995,6 +999,8 @@ class Engine:
         assert p is not None
         d.switch_issue(p.kind)
         self._merge_details(ctx)
+        if await self._receipt_check(ctx):
+            return
 
         if p.over_threshold:  # > 24h: collecting details for L1 (dialogue 4)
             await self._collect_details(ctx)
@@ -1135,6 +1141,9 @@ class Engine:
         if f.get("sender_last4"):
             p.details.setdefault("wallet", f"ends with {f['sender_last4']} (from the receipt)")
         p.receipt_fields = dict(f)
+        unsure = {"amount": "amount", "datetime": "paid_at"}
+        p.receipt_unsure = [unsure[k] for k in str(f.get("unsure") or "").split(",") if k in unsure
+                            and "(from the receipt)" in str(p.details.get(unsure[k]) or "")]
         pages = [x for x in ctx.seen if getattr(x, "kind", "") == "avabet_page" and x.fields.get("amount")]
         if pages:  # retest 11.12 п.1: the colleague sees that the AvaBet page next to the receipt is not the receipt
             p.details["other_screens"] = "; ".join(
@@ -1166,6 +1175,47 @@ class Engine:
         if first and "(from the receipt" in (p.details.get("paid_at") or "(from the receipt"):
             p.details["paid_at"] = f"{first} (from the receipt)"
             p.receipt_when = when_from_receipt(first) or p.receipt_when
+
+    async def _receipt_check(self, ctx: _Ctx) -> bool:
+        """16.12 (retest 11.12: the balance 401.51 taken as the amount, the time of the first SMS): an amount / date
+        the server read with low certainty is shown to the player with Yes / No before it goes to the card or
+        decides the waiting time. "No" (or other numbers typed) drops it, and the usual questions ask for it."""
+        d, a = ctx.d, ctx.analysis
+        p = d.payment
+        assert p is not None
+        if d.awaiting == "receipt_check":
+            d.awaiting = None
+            answer = ctx.receipt_check or (
+                "yes" if _RECEIPT_YES.search(ctx.words or "") else
+                "no" if _RECEIPT_NO.search(ctx.words or "") else None)
+            if any(k in a.payment_details for k in ("amount", "paid_at")):
+                answer = "no"  # the player wrote the right numbers: merged above, they replace the receipt's
+            for key in p.receipt_unsure:
+                value = str(p.details.get(key) or "")
+                if "(from the receipt)" not in value:
+                    continue
+                if answer == "yes":
+                    p.details[key] = value.replace("(from the receipt)", "(from the receipt, confirmed by the client)")
+                elif answer == "no":
+                    p.details.pop(key, None)
+                    p.details["receipt_check"] = "the client said the receipt shows another " + \
+                        " / ".join("amount" if k == "amount" else "date" for k in p.receipt_unsure)
+                    if key == "paid_at":
+                        p.receipt_when = {}
+                else:
+                    p.details[key] = value.replace("(from the receipt)", "(from the receipt, not confirmed)")
+            note(f"receipt_check_{answer or 'no_answer'}")
+            p.receipt_unsure = []
+            return False
+        if not p.receipt_unsure or p.receipt_checked:
+            return False
+        p.receipt_checked = True
+        shown = [str(p.details[k]).replace(" (from the receipt)", "") for k in ("amount", "paid_at")
+                 if k in p.details and "(from the receipt)" in str(p.details[k])]
+        self._await(d, "receipt_check")
+        await self._say(ctx, Task.CONFIRM_RECEIPT, options=RECEIPT_CHECK_OPTIONS,
+                        facts=tuple(f"read on the receipt: {v}" for v in shown))
+        return True
 
     def _check_mismatch(self, ctx: _Ctx) -> None:
         """The amount / date the player wrote differ from the receipt he sent: noted for L1, asked once politely."""
@@ -1937,6 +1987,8 @@ class Engine:
             return {"method": method, "label": method} if method else {}
         if variant.startswith("wait:"):
             return {"wait_hours": {o.id: h for o, h in WAIT_OPTIONS}.get(variant)}
+        if variant in ("receipt:yes", "receipt:no"):
+            return {"receipt_check": variant.split(":", 1)[1], "label": variant}
         if variant.startswith("confirm:"):
             return {"confirmation": variant.split(":", 1)[1]}
         if variant in d.offered:  # a free-form button the model offered in its last answer
@@ -2174,6 +2226,12 @@ DOCS_REQUEST_FACT = (
     "attach a photo of the main page of the passport and of the page with the registration address, give the "
     "account number and describe the situation. Do not list the general withdrawal conditions and do not ask "
     "about the method or the status")
+# 16.12: «on the receipt I see X, date Y - is that right?» when the server read them with low certainty
+RECEIPT_CHECK_OPTIONS = (Option("receipt:yes", "Yes, that's right"), Option("receipt:no", "No, it's different"))
+_RECEIPT_YES = re.compile(r"^\W*(?:yes|yep|yeah|right|correct|ok|да|верно|правильно|ага|نعم|ايوه|أيوه|اه|صح|صحيح|تمام|"
+                          r"oui|exact|correct|sí|si|correcto|ndiyo|ndio|sawa|evet|doğru)\b", re.I)
+_RECEIPT_NO = re.compile(r"^\W*(?:no|nope|wrong|not right|нет|неверно|не так|لا|غلط|خطأ|non|faux|incorrecto|hapana|"
+                         r"hayır|yanlış)\b", re.I)
 PAYMENT_TOPIC_OPTIONS = (Option("top:deposit_missing", "Deposit"), Option("top:withdrawal_missing", "Withdrawal"))
 # Retest 2.12: the buttons under the fixed answers of playbook.py -> what the click means
 PLAY_BUTTONS: dict[str, dict] = {

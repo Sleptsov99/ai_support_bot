@@ -35,7 +35,7 @@ _CONVERT = ("image/heic", "image/heif", "image/webp", "image/gif", "image/bmp", 
 _HEIC_BRANDS = (b"ftypheic", b"ftypheix", b"ftyphevc", b"ftyphevx", b"ftypmif1", b"ftypmsf1", b"ftypheim", b"ftypheis")
 # fields of a reading the engine may use itself (no personal data: numbers are cut to the last 4 digits)
 PUBLIC_FIELDS = ("kind", "method", "amount", "datetime", "status", "direction", "sender_last4", "transaction_last4",
-                 "page", "error_text", "recipient_last4", "several")
+                 "page", "error_text", "recipient_last4", "several", "unsure")
 
 
 class Seen(str):

@@ -47,6 +47,8 @@ class PaymentCase:
     when: dict = field(default_factory=dict)  # what the user said about the day ("yesterday"), for "at 9 am" next
     receipt_when: dict = field(default_factory=dict)  # date / time read on the receipt (retest 30.11 п.6)
     receipt_fields: dict = field(default_factory=dict)  # what the counted receipt shows (masked), for the checks
+    receipt_unsure: list = field(default_factory=list)  # 16.12: amount / paid_at read with low certainty, to confirm
+    receipt_checked: bool = False  # 16.12: «on the receipt I see X, date Y - is that right?» asked (once per case)
     mismatch_noted: bool = False  # the receipt differs from the player's words: noted for L1 and asked once
     receipts: list = field(default_factory=list)  # retest 11.12 п.5: every receipt counted for the case (fields)
     wallet_retries: int = 0  # retest 11.12 п.5: a wallet number in a wrong format was asked again this many times

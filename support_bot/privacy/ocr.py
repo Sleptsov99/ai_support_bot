@@ -334,6 +334,7 @@ class OcrReader:
         if text is None:
             return None
         info = parse_ocr(text, self.methods)
+        first = {k: info.get(k) for k in ("amount", "datetime")}
         if _weak(info):
             # retest 30.11 п.4: a photo of a screen taken by another phone (dark, noisy, small, dark mode, sent
             # sideways): more passes on a grey, contrasted, enlarged (inverted if dark) copy, and turned by 90° if the
@@ -414,6 +415,11 @@ class OcrReader:
                     if not info.get(key) and info2.get(key):
                         info[key] = info2[key]
                 text = text + "\n" + text2
+        # 16.12: what only an extra pass found (a heading, a contrasted copy, the second engine), or a screen with
+        # several SMS, is a guess: the bot shows it to the player and asks «is that right?» before it goes to the card
+        unsure = [k for k in ("amount", "datetime") if info.get(k) and (info.get(k) != first.get(k) or info.get("several"))]
+        if unsure and info.get("kind") in ("payment_receipt", "withdrawal_request"):
+            info["unsure"] = ",".join(unsure)
         # stays in this process: MediaReader counts the personal data in it for /admin/stats and drops it
         info["_text"], info["_source"] = text, "ocr"
         return info

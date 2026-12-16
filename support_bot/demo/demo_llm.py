@@ -151,7 +151,7 @@ RU_LABELS = {
     "Deposit": "Депозит", "Withdrawal": "Вывод", "Registration": "Регистрация", "Bonuses": "Бонусы",
     "Account": "Аккаунт", "Sport": "Спорт", "App": "Приложение", "Rules": "Правила", "Contacts": "Контакты",
     "Partnership": "Партнерство", "Casino & Games": "Казино и игры", "Verification & KYC": "Верификация",
-    "Yes": "Да", "No": "Нет", "< 2 hours": "Меньше 2 часов", "2-24 hours": "2-24 часа", "> 24 hours": "Больше 24 часов",
+    "Yes": "Да", "No": "Нет", "Yes, that's right": "Да, верно", "No, it's different": "Нет, другое", "< 2 hours": "Меньше 2 часов", "2-24 hours": "2-24 часа", "> 24 hours": "Больше 24 часов",
     "Make a deposit": "Сделать депозит", "How to make deposit?": "Как пополнить счет?", "Minimum deposit": "Минимальный депозит",
     "Issues with deposit": "Проблема с депозитом", "Deposit methods": "Способы пополнения",
     "Withdraw funds": "Вывести средства", "Minimum withdrawal": "Минимальный вывод", "Withdrawal methods": "Способы вывода",
@@ -230,6 +230,10 @@ class DemoLLM(FakeLLM):
             return Composed(intro + text, "Partial")
         if t is Task.PAYMENT_WITHIN_NORM:
             return Composed(intro + T[t][lg] + (self._kb_answer(req) or ""), "Full")
+        if t is Task.CONFIRM_RECEIPT:  # 16.12: «on the receipt I see X - is that right?»
+            seen = "; ".join(f.split(": ", 1)[1] for f in req.facts if f.startswith("read on the receipt: "))
+            text = {"ru": f"На чеке вижу: {seen}. Верно?", "en": f"On your receipt I see: {seen}. Is that right?"}[lg]
+            return Composed(intro + text, "Partial")
         if t is Task.COLLECT_PAYMENT_DETAILS:
             table = T[t].get(req.payment_kind or "deposit", T[t]["deposit"])
             text = table.get(req.missing_detail or "method", table["method"])[lg]

@@ -131,6 +131,7 @@ class Task(str, Enum):
     CLARIFY_PAYMENT_KIND = "clarify_payment_kind"  # "deposit failed": error, or charged but not credited?
     ACCOUNT_NUMBER = "account_number"  # only an account number: thank, ask what the question is
     CLARIFY_PAYMENT_TOPIC = "clarify_payment_topic"  # retest 30.11 п.8: a receipt, but deposit or withdrawal?
+    CONFIRM_RECEIPT = "confirm_receipt"  # 16.12: «on the receipt I see X, date Y - is that right?» (Yes / No)
     RISK_GUEST = "risk_guest"  # retest 2.12: a risk signal from a player who is not logged in: block@, no L1
 
 
@@ -455,6 +456,9 @@ class FakeLLM:
             Task.MEDIA_UNREADABLE: ("I couldn't open the file. Could you send it again as a photo or screenshot, "
                                     "or describe the problem in text?", "NotFound"),
             Task.CLARIFY_PAYMENT_TOPIC: ("Is it about a deposit or a withdrawal?", "Partial"),
+            Task.CONFIRM_RECEIPT: ("On your receipt I see " + "; ".join(
+                f.split(": ", 1)[1] for f in req.facts if f.startswith("read on the receipt: ")) + ". Is that right?",
+                "Partial"),
             Task.RISK_GUEST: ("I hear you. You can block your account or take a break: write to block@ava.bet from "
                               "the e-mail of your account. Self-exclusion is in the Responsible Gaming section.",
                               "Full"),

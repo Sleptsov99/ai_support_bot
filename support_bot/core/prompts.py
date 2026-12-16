@@ -134,6 +134,10 @@ TASK_HINTS: dict[Task, str] = {
                                   "time can be one question). Say briefly why it is needed. If the user is irritated, "
                                   "acknowledge it and explain why this item matters. Do not say you checked the payment, "
                                   "do not say a colleague is joining yet.",
+    Task.CONFIRM_RECEIPT: "The player sent a receipt / a request screenshot, and the server read some of its data "
+                          "with low certainty. Say in ONE short sentence what you see on it, using exactly the values "
+                          "in the facts ('On your receipt I see 2 000 FCFA, 10.10 18:49'), and ask if that is right. "
+                          "Buttons Yes/No are attached by the system. Ask nothing else.",
     Task.ASK_RESOLVED: "Ask briefly whether the question is resolved. Buttons Yes/No are attached by the system.",
     Task.GOODBYE: "Say a short warm goodbye: glad you could help, write any time.",
     Task.HANDOFF: "Tell the user you are passing the conversation to a support colleague who will continue in this "

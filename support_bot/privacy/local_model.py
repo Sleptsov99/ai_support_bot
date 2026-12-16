@@ -205,6 +205,8 @@ def describe_image(info: dict[str, Any] | None) -> str | None:
         parts.append("SEVERAL SMS on the screenshot: the payment is the transfer in the LAST one (its time is given "
                      "above); the balance written in an SMS is NOT the amount" +
                      ("" if info.get("amount") else "; the amount of the transfer could not be read"))
+    if info.get("unsure"):  # 16.12: read by an extra pass only: the engine asks the player to confirm it
+        parts.append(f"read with low certainty: {info['unsure'].replace('datetime', 'date/time')}")
     if info.get("recipient_last4") and kind == "payment_receipt":
         parts.append("the phone number written on it is the RECIPIENT of the money (the agent), NOT the player's "
                      "wallet")
