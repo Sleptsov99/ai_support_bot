@@ -48,9 +48,11 @@ _FAILED = re.compile(r"fail|declined|rejected|error|insufficient|cancel|فشل|�
 _PENDING = re.compile(r"pending|processing|in progress|under review|قيد|جار|تحت المراجعة|en cours|en attente|"
                       r"pendiente|в обработке|ожида|на проверке|на рассмотрении", re.I)
 _RECEIPT = re.compile(r"receipt|transfer|transaction|reference|ref\.?|sent|إيصال|تحويل|عملية|رقم مرجعي|reçu|transfert|"
+                      # retest 11.12: a bank SMS (Arab Bank JO: "4.850JOD ... من حساب ... إلى"), a TID of Airtel
+                      r"من حساب|تم خصم|خصم مبلغ|\bdebited\b|\bcredited\b|\bTID\b|"
                       r"recibo|чек|перевод|квитанц|umetuma|umepokea|kumbukumbu|muamala|comprobante|transferencia|"
                       r"operaci[oó]n|comprovante", re.I)
-_WITHDRAW = re.compile(r"withdraw|payout|سحب|retrait|retiro|вывод", re.I)
+_WITHDRAW = re.compile(r"withdraw|payout|سحب|retrait|retiro|retirada|retirando|вывод|выплат", re.I)
 _DEPOSIT = re.compile(r"deposit|top ?up|إيداع|ايداع|شحن|dépôt|recharge|depósito|депозит|пополн", re.I)
 # real screens 07.12: a bank statement PDF (with the passport line in its header) is not an identity document
 _STATEMENT = re.compile(r"card statement|bank statement|account statement|statement of account|выписка|"
@@ -96,6 +98,33 @@ _DRAFT = re.compile(r"\bdraft\b|مسودة|مسوده|черновик|brouillon
 # п.1-3: pages of the AvaBet site (method list, deposit form, request page, errors and rules)
 _BRAND = re.compile(r"ava\s?\.?\s?bet", re.I)
 _SITE = re.compile(r"number for transfer|number to transfer|رقم التحويل|номер для перевода|"
+                   # retest 11.12, 292 real files of the testers: pages of the site the rules did not know
+                   # the bottom menu of the app (EN / FR / AR)
+                   r"popular\s+favou?rites|populaire\s+favoris|favoris\s+coupon|bet\s+slip\s+history|"
+                   r"رائج\s+المفضلة|المفضلة\s+القسيمة|القسيمة\s+التاريخ|"
+                   # messages of the site about a deposit / a withdrawal ("via epayment", "rejected by operator")
+                   r"via\s+e-?payment|par\s+paiement\s+[ée]lectronique|عبر\s+الد[فق]ع\s+الإلكتروني|"
+                   r"rejected\s+by\s+(?:the\s+)?operator|rejet[ée]\s+par\s+l.op[ée]rateur|من\s+قبل\s+العامل|"
+                   # payment inquiries (the player's appeals about a payment) and their fields
+                   r"demandes?\s+de\s+paiement|demandes?\s+sur\s+les\s+paiements|demande\s+n°|"
+                   r"num[ée]ro\s+de\s+la\s+demande|votre\s+identifiant\s+de\s+joueur|informations\s+de\s+paiement|"
+                   r"num[ée]ro\s+de\s+transfert\s+unique|обращени[ея]\s+№|номер\s+обращения|ваш\s+id\s+игрока|"
+                   r"реквизиты\s+агента|уникальный\s+номер\s+перевода|استفسارات\s+الدفع|payment\s+inquir|"
+                   r"your\s+player\s+id|unique\s+transfer\s+number|"
+                   # the unpaid top-up request in English ("You have an outstanding request to top up")
+                   r"outstanding\s+request|account\s+deposits|amount\s+to\s+pay|"
+                   r"if\s+you\s+have\s+not\s+made\s+a\s+transfer|transfer\s+the\s+exact\s+amount|"
+                   # the withdrawal pages and the requests in ES / AR / RU (a cut screenshot without the title)
+                   r"retirando\s+de\s+la\s+cuenta|solicitudes?\s+de\s+retir|fecha\s+de\s+solicitud|"
+                   r"el\s+pago\s+es\s+posible|tipos\s+de\s+sistemas\s+de\s+pago|renovar\s+estado|"
+                   r"payout\s+available\s+from|date\s+of\s+request|выплата\s+возможна|дата\s+запроса|"
+                   r"способ\s+выплаты|تاريخ\s+تقديم\s+الطلب|الدفع\s+ممكن\s+مع|سحب\s+الأموال|سحب\s+الاموال|"
+                   r"سجل\s+المعاملات|إدارة\s+الحساب|ادارة\s+الحساب|"
+                   # a bet: details / history of the bets
+                   r"d[ée]tails?\s+du\s+pari|nombre\s+d.[ée]v[ée]nements|gains\s+potentiels|coupon\s+de\s+pari|"
+                   r"معلومات\s+الرهان|الرهان\s*:|stake\s*\(|winnings\s*\(|\baccumulator\b|"
+                   # the amount form of a deposit with the bonus ("أدخل المبلغ" + "مكافأة")
+                   r"(?:أدخل|ادخل)\s+المبلغ.{0,40}مكاف|"
                    r"choose (?:a |the )?(?:deposit |withdrawal |payment )?method|select (?:a |the )?(?:deposit |"
                    r"withdrawal |payment )?method|withdraw funds|deposit funds|my (?:withdrawal|deposit)s?|"
                    r"(?:withdrawal|deposit) (?:requests?|history)|اختر طريقة|طلبات السحب|سجل السحب|"
@@ -117,7 +146,7 @@ _FORM_HINT = re.compile(r"\bmin(?:imum)?\b|\bmax(?:imum)?\b|الحد الأدن�
                         r"минимум|максимум|минимальн|максимальн|enter (?:the )?amount|أدخل المبلغ|ادخل المبلغ|"
                         r"введите сумму|montant minimum|montant maximum", re.I)
 # a line whose amount is not the amount of the operation: a hint, a limit, the balance, a fee, an advert
-_NOT_AMOUNT_LINE = re.compile(rf"{_FORM_HINT.pattern}|limit|lim[ií]te|balance|solde|salio|رصيد|баланс|остаток|"
+_NOT_AMOUNT_LINE = re.compile(rf"{_FORM_HINT.pattern}|limit|lim[ií]te|balance|\bbal\s+is\b|solde|salio|رصيد|баланс|остаток|"
                               r"\bfee\b|\bfees\b|charges?\b|frais|رسوم|مصاريف|مصروفات|عمولة|комисс|\bada\b|"
                               # retest 2.12 п.1: the advert under the Orange Cash SMS ("وفر 540 جنيه" = save 540)
                               r"\boffer\b|\bsave\b|discount|\bpromo|cashback|\bbonus|وفر|خصم|عرض|اشتراك|"
@@ -130,7 +159,9 @@ _AMOUNT_WORD = re.compile(r"(?:\bamount\b|\btotal\b|\bsum\b|\bmontant\b|\bmonto\
                           r"(?![^\W\d_]))?".format(c=_CURRENCY[3:-1]), re.I)
 _AMOUNT_LABEL = re.compile(r"итогов\w* сумм\w*|сумма (?:платежа|перевода|оплаты)|المبلغ\s+\S+\s+المحول|"
                            r"المبلغ الإجمالي|المبلغ الاجمالي|total amount|amount paid|montant total|monto total|"
-                           r"\bamount\b|\bmontant\b|\bmonto\b|المبلغ", re.I)
+                           r"\bamount\b|\bmontant\b|\bmonto\b|المبلغ|"
+                           # retest 11.12: Airtel Money ZM "Payment of ZMW" / "100.00 Till Number" on the next line
+                           r"\bpayment of\b", re.I)
 _UPLOAD_HINT = re.compile(r"لعملية التحويل الناجح\w*|للتحويل الناجح|التحويل الناجح\w*|of (?:the |a )?successful "
                           r"(?:transfer|payment)|du (?:transfert|paiement) r[ée]ussi|успешного (?:перевода|платежа)",
                           re.I)
@@ -149,7 +180,7 @@ _SITE_ERROR = re.compile(r"limit\w*\s+(?:is\s+)?(?:exceed|reach)|exceed\w*|reach
                          r"daily (?:withdrawal |deposit )?limit|(?:withdrawal|deposit) limit|"
                          r"only (?:be )?possible|(?:could|can)\s?not|couldn.t|can.t be|failed to|"
                          r"حد السحب|حد الإيداع|حد الايداع|الحد اليومي|لقد وصلت إلى حد|لقد وصلت الى حد|تعذر|لا يمكن|"
-                         r"يرجى المحاولة|المحاولة مرة|فقط بنفس|بنفس الطريقة|"
+                         r"يرجى المحاولة|المحاولة مرة|فقط بنفس|بنفس الطريقة|نفس التفاصيل|طريقة الدفع نفسها|"
                          r"limite (?:quotidienne|journali[eè]re)|impossible de|seulement (?:avec|par)|"
                          r"не удалось|невозможно|дневной лимит|"
                          # real screens 07.12: the errors of the site as OCR gives them (a word of it often lost)
@@ -157,14 +188,24 @@ _SITE_ERROR = re.compile(r"limit\w*\s+(?:is\s+)?(?:exceed|reach)|exceed\w*|reach
                          r"(?:بإعادة|إعادة|اعادة) المحاولة|فشل التفويض|مستخدم بالفعل|already (?:been )?used|"
                          r"d[ée]j[aà] utilis[ée]|уже использ|something went wrong", re.I)
 _REQUESTS = re.compile(r"(?:withdrawal|deposit) (?:requests|history)|my (?:withdrawal|deposit)s|طلبات السحب|"
-                       r"سجل السحب|заявки на вывод|история (?:вывод|операц)", re.I)
+                       r"سجل السحب|заявки на вывод|история (?:вывод|операц)|"
+                       # retest 11.12: a request without the title of the list (ES / EN / RU / AR) and the history
+                       r"solicitudes? de retir|fecha de solicitud|payout available from|date of request|"
+                       r"выплата возможна|дата запроса|تاريخ تقديم الطلب|الدفع ممكن مع|سجل المعاملات", re.I)
+_BET = re.compile(r"d[ée]tails?\s+du\s+pari|nombre\s+d.[ée]v[ée]nements|gains\s+potentiels|coupon\s+de\s+pari|"
+                  r"معلومات\s+الرهان|الرهان\s*:|stake\s*\(|winnings\s*\(|\baccumulator\b|"
+                  r"\bcote\s*:|\bmise\s*:|الحالة\s*:?\s*\W*\s*(?:خسارة|خاسر|مقبول|استرداد)", re.I)
 _OUTGOING = re.compile(r"تم تحويل|تم ارسال|تم إرسال|قمت بتحويل|حولت|\bsent to\b|transferred to|you (?:have )?sent|"
-                       r"transfer to|paid to|umetuma|umelipa|imetumwa|imelipwa|vous avez envoyé|transfert .{0,20}vers|переведено|"
+                       r"transfer to|paid to|umetuma|umelipa|imetumwa|imelipwa|vous avez envoy[ée]|\bpayment of\b|"
+                       r"successfully\s+transferred|أرسلت|ارسلت|transfert .{0,20}vers|переведено|"
                        r"отправлено|^\s*to\s*:|^\s*إلى\s*:|^\s*الى\s*:", re.I | re.M)
 _INCOMING = re.compile(r"received from|you (?:have )?received|umepokea|imepokelewa|تم استلام|استلمت|استقبلت|تم إضافة|umepokea|"
                        r"vous avez reçu|получено|зачислено|поступил", re.I)
+# retest 11.12: Airtel Money ZM / CD "TID: MP260929.1752.D36258." - the whole id with its dots (the first part
+# alone is only the date and would make two payments of one day "the same receipt")
+_TID = re.compile(r"\bTID\s*:?\s*((?=[A-Z.]*\d)[A-Z0-9]{4,}(?:\.[A-Z0-9]{2,}){1,4})", re.I)
 _TXN_ID = re.compile(r"(?:ref(?:erence)?|transaction(?: id)?|trans(?:action)? id|txn(?: id)?|trx(?: id)?|"
-                     r"kumbukumbu(?: no\.?)?|رقم العملية|رقم مرجعي|رقم المعاملة|réf(?:érence)?|"
+                     r"kumbukumbu(?: no\.?)?|رقم العملية|رقم مرجعي|رقم المعاملة|رقم الحركة|الرقم المرجعي|réf(?:érence)?|"
                      r"номер операции|n[uú]mero de operaci[oó]n|c[oó]digo de (?:identificaci[oó]n|operaci[oó]n)|"
                      r"id de (?:la )?transacci[oó]n)\s*(?:no\.?|number|#|:)?\s*:?\s*((?=[A-Z\-]*\d)[A-Z0-9][A-Z0-9\-]{4,})",
                      re.I)
@@ -550,6 +591,8 @@ def _amount(lines: list[str]) -> str | None:
                                  r"(?!\d)\s*(" + _CURRENCY[3:-1] + r"|с|сом)?(?![^\W\d_])", lines[j], re.I)
                     if m and not _zero(m.group(2)) and (m.group(1) or m.group(3) or len(lines[j]) <= 24):
                         cur = "сом" if m.group(3) == "с" else m.group(3)
+                        if not (cur or m.group(1)) and (c := re.search(_CURRENCY, ln, re.I)):
+                            cur = c.group(0)  # "Payment of ZMW" / "100.00": the currency on the label line
                         return ((m.group(1) or "") + m.group(2) + (f" {cur}" if cur else "")).strip()
     for i, ln in enumerate(lines):
         if _NOT_AMOUNT_LINE.search(ln) or _balance_below(lines, i):
@@ -717,6 +760,22 @@ def _error_text(lines: list[str], error_line: str) -> str:
     return _visible(keep, limit=300)
 
 
+_ADVERT = re.compile(r"enjoy a better life.*|get free transfers.*|download (?:the )?app.*", re.I)
+_DIAL_HINT = re.compile(r"\bcall\b|\bdial\b|check (?:your )?balance|balance inquiry|composez|للاستعلام|اتصل|наберите",
+                        re.I)
+_USSD_BUTTONS = re.compile(rf"\b{_USSD_CANCEL}\b|\b{_USSD_SEND}\b", re.I)
+
+
+def _sms_with_code(flat: str, amount: str | None, txn: re.Match | None) -> bool:
+    """Retest 11.12, real files: an SMS of the wallet that mentions a code ("call *777*4# for the balance", "Dial
+    *115# to check balance") or "Online Payment with USSD push" on the details of a transaction is a receipt, not
+    the USSD pop-up. Only with an amount and a transaction id / a dial hint, and never with the Send / Cancel
+    buttons of the pop-up."""
+    if not amount or _USSD_BUTTONS.search(flat):
+        return False
+    return bool(txn) or bool(_DIAL_HINT.search(flat) and _OUTGOING.search(flat))
+
+
 def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     lines = _clean_lines(text)
     flat = " ".join(lines)
@@ -751,18 +810,20 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     if sender and recipient and re.sub(r"\D", "", sender.group(1))[-4:] == re.sub(r"\D", "", recipient.group(1))[-4:]:
         sender = None  # "لرقم 0115..." is the recipient: never the wallet of the player
     sender_last4 = re.sub(r"\D", "", sender.group(1))[-4:] if sender else _sender_block(lines)
-    txn = _TXN_ID.search(flat) or _TXN_CODE.search(flat)
-    topic = "withdrawal" if _WITHDRAW.search(flat) else "deposit" if _DEPOSIT.search(flat) else None
+    txn = _TID.search(flat) or _TXN_ID.search(flat) or _TXN_CODE.search(flat)
+    plain = _ADVERT.sub(" ", flat)  # "Get free transfers, withdrawals ..." under an OPay receipt is not a withdrawal
+    topic = "withdrawal" if _WITHDRAW.search(plain) else "deposit" if _DEPOSIT.search(plain) else None
     direction = "outgoing" if _OUTGOING.search("\n".join(lines)) else "incoming" if _INCOMING.search(flat) else None
 
     # Retest 30.11 п.2: a USSD window / an SMS draft is never a receipt, whatever amount is written on it
     if _DRAFT.search(flat):
         return {"kind": "sms_draft", "summary": "a list of SMS where the payment text is marked as a draft: the "
                 "player typed it himself, it is not a message from the wallet", "method": method}
-    if _USSD.search(flat):
+    if _USSD.search(flat) and not _sms_with_code(flat, amount, txn):
         return {"kind": "ussd_window", "summary": "a USSD pop-up window of the wallet (typed code / menu), not a "
                 "message from the wallet", "method": method}
-    if _CHAT_APP.search(flat) and not (txn and amount and not _FIRST_PERSON_PAID.search(flat)):
+    site_words = bool(_SITE.search(flat))  # "write to us on Telegram" on the deposit page is not a chat
+    if _CHAT_APP.search(flat) and not site_words and not (txn and amount and not _FIRST_PERSON_PAID.search(flat)):
         return {"kind": "chat_screenshot", "summary": "a screenshot of a chat (messenger): what people wrote "
                 "there is not a receipt from the wallet", "method": method}
     if _SENT_BY_PLAYER.search(flat) and amount:
@@ -774,10 +835,19 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
     receipt_word = re.search(r"receipt|إيصال|reçu|recibo|квитанц|\bчек|comprobante|comprovante|итого", flat, re.I)
     # "Получатель AVABET" on an MBank receipt is the recipient, not a page of the site (even if the sum is not read)
     wallet = bool(amount and (txn or direction or receipt_word)) or bool(method and receipt_word and not form)
-    site = bool(_SITE.search(flat)) or (bool(_BRAND.search(flat)) and not wallet) or (form and not txn)
+    site = site_words or (bool(_BRAND.search(flat)) and not wallet) or (form and not txn)
     error_line = next((ln for ln in lines if _SITE_ERROR.search(ln)), None)
     if error_line is None and (m := _SITE_ERROR.search(flat)):
         error_line = m.group(0)  # retest 2.12 п.4: the sentence of the rule goes over two lines
+    if site and _BET.search(flat):  # retest 11.12: the details / history of a bet, nothing about a payment
+        return {"kind": "avabet_page", "summary": "a bet (bet details / bet history) on the AvaBet site: it is "
+                "not a payment, a receipt or a request; the stake and the winnings are not a deposit or a withdrawal",
+                "page": "bet"}
+    if site and _REQUESTS.search(flat) and (status or amount):
+        # retest 11.12: the list of requests with one "Rejected" among them is the list, not an error message
+        return {"kind": "withdrawal_request" if topic != "deposit" else "avabet_page",
+                "summary": f"the list of {topic or 'withdrawal'} requests in the AvaBet history",
+                "method": method, "amount": amount, "datetime": when, "status": status, "page": topic}
     if _REGISTERED.search(flat) and not (txn and amount):
         return {"kind": "avabet_page", "summary": "the AvaBet screen 'registration completed': the account is "
                 "created, there is no payment on it", "page": "registration", "screen_text": _visible(lines)}
@@ -819,7 +889,7 @@ def parse_ocr(text: str, methods: list[str] | None = None) -> dict:
                 "on it", "page": topic}
     if status == "failed" and not amount:
         kind = "error_screen"
-    elif _WITHDRAW.search(flat) and not direction and (amount or status or (when and not _BARE_TIME.match(when))):
+    elif _WITHDRAW.search(plain) and not direction and (amount or status or (when and not _BARE_TIME.match(when))):
         kind = "withdrawal_request"
     elif _RECEIPT.search(flat) or (amount and method) or (amount and (txn or _PHONE.search(flat))):
         # п.4: an SMS of the wallet is a receipt if it has the amount and a number or a transaction id
