@@ -82,7 +82,7 @@ async def test_after_three_wrong_numbers_the_case_goes_on_without_the_number(h: 
     await h.send(msg("I don't have a receipt"))
     await h.send(msg("no, nothing"))
     note = l1_note(h)
-    assert "wallet: " not in note and "wallet_note: not received in a valid format" in note
+    assert "wallet: not said by the client" in note and "wallet_note: not received in a valid format" in note
     for bad in ("4212", "011123"):
         assert f"wallet: {bad}" not in note
 

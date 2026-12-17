@@ -53,3 +53,31 @@ async def test_the_word_complaint_is_not_asked_again(h: Harness, words, country)
     assert p.details["amount"].startswith("5000") and p.details["paid_at"].startswith("27.11.2026")
     assert not [c for c in calls if c.task is Task.COLLECT_PAYMENT_DETAILS]  # nothing asked again
     assert calls[-1].task is Task.HANDOFF and "6543" in l1_note(h)
+
+
+async def test_the_card_keeps_the_client_words_apart_from_what_the_bot_read(h: Harness):
+    """17.12: the amount and the time in the client's fields come only from the client; the file's data are in their
+    own block «read by the bot, check against the file»; a wallet number is never the amount."""
+    from .test_retest_1112 import TWO_SMS
+    from .test_retest_3011 import wire
+    wire(h, s=TWO_SMS)
+    h.engine._clock = lambda: dt.datetime(2026, 10, 20, 12, 0, tzinfo=dt.UTC)
+    analyze = h.engine.llm.analyze
+
+    async def model(req):  # the model put the wallet number into the amount
+        from dataclasses import replace
+        a = await analyze(req)
+        if "01001982785" in (req.text or ""):
+            a = replace(a, payment_details={"amount": "01001982785", "wallet": "01001982785"})
+        return a
+
+    h.engine.llm.analyze = model
+    await h.send(set_chat(), msg("الايداع مجاش من 3 أيام", media=[{"$type": "MediaPhoto", "id": "s",
+                                                                    "mimeType": "image/png", "size": 10}],
+                                 language="ar"))
+    for text in ("Vodafone Cash", "01001982785", "ok"):
+        await h.send(msg(text, language="ar"))
+    note = l1_note(h)
+    client, _, read = note.partition("READ BY THE BOT FROM THE FILE")
+    assert "amount: not said by the client" in client and "01001982785" not in client.split("amount:")[1][:30]
+    assert "date/time:" in read and "21:37" in read and "401" not in read

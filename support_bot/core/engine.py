@@ -1093,6 +1093,8 @@ class Engine:
                 if not check.ok:  # retest 11.12 п.5: "010456" for Vodafone Cash is not written to the card
                     ctx.bad_wallet = (str(v), check)
                     continue
+            if k == "amount" and v and _not_an_amount(str(v), p.details.get("wallet"), a.payment_details.get("wallet")):
+                continue  # 17.12: the wallet number (11 digits) written into the amount by the model
             if k in ("amount", "wallet") and v and ctx.media and not _said_number(str(v), ctx.words):
                 # retest 11.12 п.1: on a screenshot with two SMS the model took the balance 401.51 as the amount; with a
                 # file in the turn an amount / a number counts only if the player wrote it, the file gives its own
@@ -1128,6 +1130,8 @@ class Engine:
         f = receipt.get("fields") or {}
         method = self._geo_method(d, f.get("method"))
         if method:
+            if "method" not in p.details:
+                p.from_file.append("method")
             p.details.setdefault("method", method)
         elif f.get("amount") or f.get("datetime"):
             # retest 8.12 п.6: the wallet name is only a logo (MBank, OPay PDF): the colleague sees it on the receipt,
@@ -2131,15 +2135,7 @@ class Engine:
         if p:
             wait = f"{p.wait_hours:g}h" if p.wait_hours is not None else "not provided"
             lines.append(f"PAYMENT CASE: {p.kind}, waiting: {wait}")
-            for k in ("method", "method_user_words", "amount", "paid_at", "wallet", "wallet_note", "receipt", "receipts",
-                      "other_screens", "receipt_note", "receipt_mismatch", "receipt_duplicate"):
-                if k in p.details:
-                    value = p.details[k]
-                    if k == "paid_at":
-                        value = self._paid_at_for_card(d, value)
-                    lines.append(f"  {k}: {value}")
-            if "receipt" not in p.details:
-                lines.append("  receipt / screenshot: not received")
+            lines += self._card_payment_lines(d)
         if a.aggressive or a.complaint or (p and p.pushback):
             lines.append("Note: the client is upset")
         if d.account_number:
@@ -2150,6 +2146,52 @@ class Engine:
         restore = getattr(self, "restore", None) or (lambda x: x)  # tokens of the privacy gateway -> originals
         lines += [f"- {restore(t)[:300]}" for t in user_msgs]
         return "\n".join(lines)[:4096]
+
+    def _card_payment_lines(self, d: Dialogue) -> list[str]:
+        """17.12 (the choice of the customer after the retest): the card keeps apart what the CLIENT said and what
+        the bot READ in the file. A value read in the file never stands in the client's fields; it goes to its own
+        block marked «read by the bot, check against the file» (OCR can take the balance for the amount)."""
+        p = d.payment
+        assert p is not None
+        out = ["  CLIENT'S WORDS:"]
+        for k in ("method", "amount", "paid_at", "wallet"):
+            value = str(p.details.get(k) or "")
+            if not value or "(from the receipt" in value or value == RECEIPT_METHOD or k in p.from_file:
+                out.append(f"    {k}: not said by the client")
+                continue
+            out.append(f"    {k}: {self._paid_at_for_card(d, value) if k == 'paid_at' else value}")
+        for k in ("method_user_words", "wallet_note", "receipt_note"):
+            if k in p.details:
+                out.append(f"    {k}: {p.details[k]}")
+        if "receipt" not in p.details:
+            out.append("  receipt / screenshot: not received")
+            return out
+        out.append(f"  receipt: {p.details['receipt']}")
+        out.append("  READ BY THE BOT FROM THE FILE (прочитано ботом, проверить по файлу):")
+        rf = p.receipt_fields or {}
+        labels = (("method", "method"), ("amount", "amount"), ("datetime", "date/time"), ("status", "status"),
+                  ("sender_last4", "wallet ends with"), ("transaction_last4", "transaction id ends with"))
+        shown = False
+        for key, label in labels:
+            if rf.get(key):
+                value = str(rf[key])
+                if key == "datetime":
+                    value = self._paid_at_for_card(d, f"{value} (from the receipt)").replace(
+                        " (from the receipt)", "")
+                note_ = ""
+                if key in ("amount", "datetime"):
+                    said = str(p.details.get("amount" if key == "amount" else "paid_at") or "")
+                    note_ = (" - confirmed by the client" if "confirmed by the client" in said else
+                             " - the client said it is NOT this" if "receipt_check" in p.details
+                             and ("amount" if key == "amount" else "date") in p.details["receipt_check"] else "")
+                out.append(f"    {label}: {value}{note_}")
+                shown = True
+        if not shown:
+            out.append("    nothing could be read, see the file")
+        for k in ("receipts", "other_screens", "receipt_mismatch", "receipt_duplicate"):
+            if k in p.details:
+                out.append(f"  {k}: {p.details[k]}")
+        return out
 
     def _paid_at_for_card(self, d: Dialogue, value: str) -> str:
         """Retest 2.12 п.5: the card always has a date and an hour. The client's words ("امبارح الساعة 5 العصر",
@@ -2279,6 +2321,14 @@ def _method_key(name: str) -> str:
         if any(m in n for m in marks):
             return key
     return ""
+
+
+def _not_an_amount(value: str, *wallets) -> bool:
+    """A phone / wallet number is not an amount: 9+ digits without decimals, or the digits of the wallet."""
+    digits = re.sub(r"\D", "", re.sub(r"[.,]\d{1,2}(?!\d)", "", value.translate(_INDIC_DIGITS)))
+    if len(digits) >= 9 or re.match(r"\s*\+?0\d{7,}", value):
+        return True
+    return any(w and len(digits) >= 4 and digits in re.sub(r"\D", "", str(w)) for w in wallets)
 
 
 def _said_number(value: str, words: str) -> bool:
