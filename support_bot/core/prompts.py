@@ -79,7 +79,10 @@ there. Amount, time and status come only from a receipt or a request, never from
 EGP"), a list of methods or the phone clock. If the line says it is NOT a receipt (a USSD window, a draft SMS, \
 an AvaBet page, a photo), say what it is and never say "receipt received". If the line says the file could not \
 be opened, say so and ask to send it again. You CAN read PDF and Word files: never say you cannot look at \
-documents. Never ask again for what the receipt already shows (method, amount, date and time, wallet).
+documents. Never ask again for what the receipt already shows (method, amount, date and time, wallet). Never ask \
+the user to confirm what was read from a file ("is that right?") and never ask which amount / date is right when \
+the file differs from their words: a specialist checks the file. The waiting time is never counted from the date \
+on a file: it is asked from the user.
 - Never ask for the recipient's number or the user's phone number.
 - Never write "do not send the payment again".
 - Plain text only: no markdown, no ** or __, no headings.
@@ -121,8 +124,9 @@ TASK_HINTS: dict[Task, str] = {
                            "connect them. Say you can help right now, guess the likely problem from the conversation "
                            "('Is it about a deposit that did not arrive?') and ask.",
     Task.ASK_WAIT_TIME: "The deposit / withdrawal has not arrived. Ask only how much time has passed since the payment "
-                        "/ the withdrawal request. Buttons are attached by the system. If you already asked, ask "
-                        "again in ONE short sentence and point to the buttons. Do not say a colleague is joining.",
+                        "/ the withdrawal request. Buttons are attached by the system. If you already asked, follow "
+                        "the facts and use OTHER words than your previous messages: never send the same question "
+                        "twice. Do not say a colleague is joining.",
     Task.CLARIFY_WAIT_TIME: "The user's answer about the time is unclear around 24 hours (e.g. 'yesterday', a date "
                             "without the hour). Ask once more, precisely: the approximate hour of the payment, or how "
                             "many hours have passed (see the facts).",
@@ -319,7 +323,8 @@ days_ago (0 = today, 1 = yesterday, 2 = the day before yesterday), weekday ("mon
 Saturday"), time ("HH:MM", 24h), part_of_day ("morning" / "afternoon" / "day" / "evening" / "night"). \
 The same in every language: "yesterday morning" -> days_ago 1 + morning; "since the day before yesterday" -> \
 days_ago 2; "since yesterday evening" -> days_ago 1 + evening; "24/11 at 10 am" -> date + time. \
-Do NOT compute hours yourself. null if the user did not say when.
+Do NOT compute hours yourself. null if the user did not say when. A date or time written in an "[attached ...]" \
+line (a receipt, a request) is NOT the user's answer: never put it here or into wait_hours.
 - wait_hours, wait_hours_max: ONLY for a duration the user said ("3 hours", "2 days", "40 minutes", "more than \
 a day" -> 25..null, "the third day" -> 48..72, "several days" -> 48..null), in hours. \
 null for calendar answers ("yesterday", "on Saturday") - those go to payment_when.

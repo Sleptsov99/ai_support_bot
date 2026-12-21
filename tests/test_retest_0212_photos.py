@@ -149,7 +149,10 @@ async def test_mercado_pago_second_screenshot_does_not_bring_back_how_long(h: Ha
     calls = record(h)
     await h.send(set_chat(), msg("deposit did not arrive", media=photo("s1"), country="AR"))
     await h.send(msg(None, media=photo("s2"), country="AR"))
-    assert Task.ASK_WAIT_TIME not in [c.task for c in calls]
+    # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file; the second screenshot
+    # brings the next question, not the same one again
+    asks = [c for c in calls if c.task is Task.ASK_WAIT_TIME]
+    assert len(asks) == 2 and asks[0].facts != asks[1].facts
     d = await h.dialogue()
     assert d.payment.details["method"] == "Mercado Pago" and "2 de diciembre" in d.payment.details["paid_at"]
 
