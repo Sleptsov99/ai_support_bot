@@ -472,6 +472,12 @@ class Engine:
                                english_text=model_text)
             if detected == self.policy.pivot and not self.policy.translate_everything:
                 pivot = False
+        if (analysis.wait_hours is not None or analysis.payment_when) and not _time_in_words(user_words) and not (
+                d.awaiting == "wait_time" and re.search(r"\d|[٠-٩]", user_words or "")):
+            # retest 18.12 п.2: the model counted the waiting time from the date / time of a receipt (in the
+            # [attached ...] line of this turn or of the history: the SMS «21:37» taken as 40 minutes ago after a
+            # click on «Deposit»). Only the player's own words (or the buttons, applied below) give the time.
+            analysis = replace(analysis, wait_hours=None, wait_hours_max=None, payment_when=None)
         analysis = self._apply_forced(analysis, forced)
         analysis, ask_topic = self._apply_media(analysis, d, user_words, tuple(seen), bool(media), forced)
         play = forced.get("play")
@@ -1010,10 +1016,6 @@ class Engine:
             await self._collect_details(ctx)
             return
 
-        if ctx.media and (a.wait_hours is not None or a.payment_when) and not _time_in_words(ctx.words or ""):
-            # retest 18.12 п.2: «ya pasó más de un día» - the model counted the hours from the date of the receipt in
-            # the [attached ...] line; only the player's own words give the waiting time
-            ctx.analysis = a = replace(a, wait_hours=None, wait_hours_max=None, payment_when=None)
         ctx.analysis = a = self._when_from_text(ctx.text, a)
         # Retest 18.12 п.2: the waiting time is never counted from the date on the receipt (OCR takes the time of
         # another SMS, the receipt can be of another payment): it is always asked with the buttons, and the date of

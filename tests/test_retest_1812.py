@@ -163,3 +163,25 @@ async def test_today_is_within_the_usual_term_yesterday_asks_the_hour(h: Harness
                  msg("??", chat_id="chat2"))
     await h.send(msg(None, variant="wait:yesterday", chat_id="chat2"))
     assert calls[-1].task is Task.CLARIFY_WAIT_TIME
+
+
+async def test_after_the_click_on_deposit_the_time_of_the_sms_is_not_the_waiting_time(h: Harness):
+    """Server check 21.12: the SMS alone, «Deposit» clicked, and the model took «21:37» of the SMS as the time of
+    the payment (40 minutes ago): «a deposit comes within 24 hours, is it on your balance?» instead of the
+    question about the time."""
+    clocked(h)
+    wire(h, s=TWO_SMS_CLEAN)
+    analyze = h.engine.llm.analyze
+
+    async def model(req):
+        from dataclasses import replace
+        a = await analyze(req)
+        return replace(a, payment_when={"days_ago": 0, "time": "11:20"})  # what DeepSeek read in the history
+
+    h.engine.llm.analyze = model
+    calls = record(h)
+    await h.send(set_chat(), msg(None, media=photo("s"), language="ar"))
+    await h.send(msg(None, variant="top:deposit_missing", language="ar"))
+    assert calls[-1].task is Task.ASK_WAIT_TIME and buttons(h) == HOURS
+    await h.send(msg(None, variant="wait:gt24", language="ar"))
+    assert (await h.dialogue()).payment.over_threshold
