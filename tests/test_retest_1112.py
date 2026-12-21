@@ -178,9 +178,10 @@ async def test_the_withdrawal_request_opens_the_case_at_once(h: Harness, words):
     calls = record(h)
     await h.send(set_chat(), msg(words, media=photo("s"), language="ar"))
     d = await h.dialogue()
-    assert d.payment and d.payment.kind == "withdrawal" and d.payment.over_threshold
+    assert d.payment and d.payment.kind == "withdrawal" and not d.payment.over_threshold
     assert d.payment.details["paid_at"].startswith("27.11.2026 14:10")
-    assert all(c.task not in (Task.ASK_WAIT_TIME, Task.ANSWER) for c in calls)
+    assert all(c.task is not Task.ANSWER for c in calls)
+    assert calls[-1].task is Task.ASK_WAIT_TIME  # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file
 
 
 @pytest.mark.parametrize("words", ["السحب موصلش", "вывод не пришел", "my withdrawal did not arrive"])
@@ -200,7 +201,7 @@ async def test_the_kg_request_alone_is_not_followed_by_the_time_question(h: Harn
     d = await h.dialogue()
     assert "29.07.2026 23:25" in d.payment.details["paid_at"]
     assert "wallet" not in d.payment.details  # "вывод не пришел" is not the answer to "your wallet number?"
-    assert Task.ASK_WAIT_TIME not in [c.task for c in calls]
+    assert calls[-1].task is Task.ASK_WAIT_TIME  # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file
 
 
 async def test_a_receipt_alone_asks_deposit_or_withdrawal_not_the_time(h: Harness):
@@ -212,7 +213,8 @@ async def test_a_receipt_alone_asks_deposit_or_withdrawal_not_the_time(h: Harnes
     await h.send(msg(None, variant="top:deposit_missing", country="KG", language="ru"))
     d = await h.dialogue()
     assert d.payment.details["paid_at"].startswith("10.10.2026 18:49")
-    assert Task.ASK_WAIT_TIME not in [c.task for c in calls]
+    # retest 18.12 п.2: the date on the receipt is not the waiting time: it is asked with the buttons
+    assert calls[-1].task is Task.ASK_WAIT_TIME and buttons(h) == ["wait:lt2", "wait:2to24", "wait:gt24"]
 
 
 async def test_a_receipt_with_the_amount_and_without_the_date_names_the_amount(h: Harness):

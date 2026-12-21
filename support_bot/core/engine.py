@@ -85,6 +85,13 @@ WAIT_OPTIONS = (
     (Option("wait:2to24", "2-24 hours"), 12.0),
     (Option("wait:gt24", "> 24 hours"), 25.0),
 )
+# Retest 18.12 п.2: the third way to ask the waiting time - the day of the payment. "Yesterday" is 0-48 h: the hour is
+# then asked once (CLARIFY_WAIT_TIME), "Earlier" is over 24 h.
+WAIT_DAY_OPTIONS = (
+    (Option("wait:today", "Today"), {"days_ago": 0}),
+    (Option("wait:yesterday", "Yesterday"), {"days_ago": 1}),
+    (Option("wait:earlier", "Earlier"), 48.0),
+)
 CONFIRM_OPTIONS = (Option("confirm:yes", "Yes"), Option("confirm:no", "No"))
 # Test review п.18/22: the most frequent requests. (id, English label, category, sub-question)
 TOP_REQUESTS = (
@@ -120,7 +127,7 @@ FAILED_PAYMENT_KB = {
 BROKEN_CHAR = "\ufffd"  # U+FFFD, what is left of a character the model could not encode
 SYSTEM_BUTTONS_ONLY = {Task.COLLECT_PAYMENT_DETAILS, Task.ASK_WAIT_TIME, Task.CLARIFY_WAIT_TIME,
                        Task.CLARIFY_PAYMENT_KIND, Task.ASK_RESOLVED, Task.CLARIFY_PAYMENT_TOPIC,
-                       Task.MEDIA_UNREADABLE, Task.CONFIRM_RECEIPT}
+                       Task.MEDIA_UNREADABLE}
 # Retest 30.11 п.8: deposit or withdrawal in the user's own words (not in the "[attached ...]" descriptions)
 _DEPOSIT_WORDS = re.compile(
     r"deposit|top ?up|topped|إيداع|ايداع|الايداع|الإيداع|شحن|اشحن|شحنت|dépôt|déposé|recharg|depósito|депозит|"
@@ -252,7 +259,7 @@ class EngineConfig:
     complaint_attempts: int = 5  # test review п.1: complaints go through the normal cycle, no early L1
     extra_attempts_over_budget: int = 2  # ТЗ 14.6
     payment_threshold_hours: float = 24.0  # group B, ТЗ 14.4
-    max_unanswered_wait: int = 3  # test review п.2: 3 messages in a row without the time -> L1
+    max_unanswered_wait: int = 5  # retest 18.12 п.2 (ТЗ п.13, 14.3): up to 5 different questions, then L1
     usual_payment_hours: dict = field(default_factory=lambda: {"deposit": 24.0})  # test review п.3: one term, 24h
     payment_silence_seconds: float = 0.0  # test review п.2: silence is not a reason for L1 (the timer is off)
     # test review «Какие данные бот собирает по платежам»: at most 4 questions, amount and time asked together
@@ -296,8 +303,6 @@ class _Ctx:
     seen: tuple = ()  # what the server read in the attached files (privacy.media.Seen), retest 30.11
     media_read: bool = False  # the files went through the server reader (MediaReader)
     ask_topic: bool = False  # retest 30.11 п.8: a receipt, and neither the words nor the receipt say which kind
-    mismatch: str | None = None  # the receipt differs from what the user wrote (amount / date): ask once
-    receipt_check: str | None = None  # 16.12: the Yes / No button under «on the receipt I see X - is that right?»
     bad_wallet: tuple | None = None  # (what the player wrote, WalletCheck): not a number of the method (11.12 п.5)
     play: str | None = None  # retest 2.12: a wording from the table with a fixed answer (playbook.py)
     play_forced: bool = False  # ...chosen with a button (always played, whatever the bot was waiting for)
@@ -467,6 +472,12 @@ class Engine:
                                english_text=model_text)
             if detected == self.policy.pivot and not self.policy.translate_everything:
                 pivot = False
+        if (analysis.wait_hours is not None or analysis.payment_when) and not _time_in_words(user_words) and not (
+                d.awaiting == "wait_time" and re.search(r"\d|[٠-٩]", user_words or "")):
+            # retest 18.12 п.2: the model counted the waiting time from the date / time of a receipt (in the
+            # [attached ...] line of this turn or of the history: the SMS «21:37» taken as 40 minutes ago after a
+            # click on «Deposit»). Only the player's own words (or the buttons, applied below) give the time.
+            analysis = replace(analysis, wait_hours=None, wait_hours_max=None, payment_when=None)
         analysis = self._apply_forced(analysis, forced)
         analysis, ask_topic = self._apply_media(analysis, d, user_words, tuple(seen), bool(media), forced)
         play = forced.get("play")
@@ -484,8 +495,7 @@ class Engine:
         ctx = _Ctx(d=d, text=model_text, media=media, reply_to=last.message_id, analysis=analysis, pivot=pivot,
                    kind_answer=forced.get("payment_kind"), not_receipt=not_receipt, seen=tuple(seen),
                    media_read=bool(media) and self.media_reader is not None, ask_topic=ask_topic,
-                   play=play, play_forced=bool(forced.get("play")), words=user_words,
-                   receipt_check=forced.get("receipt_check"))
+                   play=play, play_forced=bool(forced.get("play")), words=user_words)
         self._remember_receipt(d, tuple(seen), media, duplicate)
         self._update_language(ctx, from_text=bool(typed_text) and not variant)
         if d.persona is None:
@@ -945,7 +955,7 @@ class Engine:
         switched = a.category is not None and a.category not in (p.kind, COMPLAINT.key) and a.signal == "new_request"
         if switched:
             return False
-        return bool(a.payment_issue) or d.awaiting in ("wait_time", "payment_details", "receipt_check") \
+        return bool(a.payment_issue) or d.awaiting in ("wait_time", "payment_details") \
             or p.over_threshold
 
     def _wait_range(self, d: Dialogue, a: Analysis) -> tuple[float, float] | None | str:
@@ -999,18 +1009,17 @@ class Engine:
         assert p is not None
         d.switch_issue(p.kind)
         self._merge_details(ctx)
-        if await self._receipt_check(ctx):
-            return
+        if d.awaiting == "receipt_check":  # a dialogue saved before 18.12: the player is no longer asked to confirm
+            d.awaiting = None
 
         if p.over_threshold:  # > 24h: collecting details for L1 (dialogue 4)
             await self._collect_details(ctx)
             return
 
         ctx.analysis = a = self._when_from_text(ctx.text, a)
-        if a.payment_when is None and a.wait_hours is None and p.wait_hours is None and p.receipt_when \
-                and not p.when:
-            # retest 30.11 п.6/п.7: the date and time are on the receipt - not asked again
-            ctx.analysis = a = replace(a, payment_when=dict(p.receipt_when))
+        # Retest 18.12 п.2: the waiting time is never counted from the date on the receipt (OCR takes the time of
+        # another SMS, the receipt can be of another payment): it is always asked with the buttons, and the date of
+        # the receipt goes to the card as «read by the bot, check against the file»
         wait = self._wait_range(d, a)
         if wait == "no_tz":  # п.5: no GEO -> no time zone -> ask for hours, not a clock time
             self._await(d, "wait_time")
@@ -1055,21 +1064,41 @@ class Engine:
             await self._say(ctx, Task.ASK_RESOLVED, options=CONFIRM_OPTIONS)
             return
         if a.wants_operator or d.awaiting == "wait_time":
-            # п.2: "الو", "?", "operator" are not a refusal. Only 3 messages in a row without the time -> L1.
+            # п.2: "الو", "?", "operator", screenshots are not a refusal. Retest 18.12 п.2 (ТЗ п.13, 14.3): up to 5
+            # questions about the time, each different from the previous one, then L1.
             if a.wants_operator:
                 d.issue.failures += 1
             p.unanswered += 1
             if p.unanswered >= self.cfg.max_unanswered_wait:
-                await self._escalate(ctx, reason=f"{p.kind} not received, {p.unanswered} messages in a row "
-                                                 "without the waiting time")
+                await self._escalate(ctx, reason=f"{p.kind} not received, the waiting time not given after "
+                                                 f"{p.unanswered} questions")
                 return
         p.wait_questions_asked += 1
-        repeat = p.wait_questions_asked > 1
+        options, facts = self._wait_question(p.wait_questions_asked)
         self._await(d, "wait_time")
-        await self._say(ctx, Task.ASK_WAIT_TIME, options=tuple(o for o, _ in WAIT_OPTIONS),
-                        facts=("you already asked this: ask again in ONE short sentence and point to the buttons",)
-                        if repeat else ())
+        await self._say(ctx, Task.ASK_WAIT_TIME, options=options, facts=facts)
         ctx.out.silence_timeout = self.cfg.payment_silence_seconds or None
+
+    @staticmethod
+    def _wait_question(n: int) -> tuple[tuple[Option, ...], tuple[str, ...]]:
+        """Retest 18.12 п.2: the n-th question about the waiting time (1-based). Never the same one twice in a row:
+        1) the hours buttons, 2) why the time matters + the hours buttons, 3) the day buttons Today / Yesterday /
+        Earlier, then again from the start."""
+        hours = tuple(o for o, _ in WAIT_OPTIONS)
+        step = (n - 1) % 3
+        if n == 1:
+            return hours, ()
+        if step == 0:
+            return hours, ("you already asked about the time: ask it again in OTHER, shorter words than your previous "
+                           "messages and point to the buttons",)
+        if step == 1:
+            return hours, ("the user has not said how much time has passed. Explain in ONE sentence why it matters: a "
+                           "payment is credited within the usual term, so the time tells whether to wait a little or "
+                           "to pass the case to a specialist now. Then ask again and point to the buttons. Do not "
+                           "repeat the wording of your previous messages",)
+        return tuple(o for o, _ in WAIT_DAY_OPTIONS), (
+            "the user has not said how much time has passed: ask in OTHER words on which DAY the payment was - "
+            "today, yesterday or earlier - and point to the buttons. Do not ask for hours in this message",)
 
     def _merge_details(self, ctx: _Ctx) -> None:
         """Whatever the user told so far + the receipt the server read, then the check that they agree."""
@@ -1106,6 +1135,12 @@ class Engine:
                     _method_key(str(v)) != _method_key(p.details["method"]) and \
                     _method_key(str(v)) != _method_key(ctx.words):
                 continue  # retest 11.12 п.6: the method read on the receipt does not replace what the player said
+            if k == "method" and v and ctx.media and not _method_key(ctx.words or "") and not p.details.get("method"):
+                # retest 18.12 п.1: the method the model took from a file (the AvaBet form, a USSD window) is not
+                # the client's words: kept so it is not asked again, but shown in the card as read in the file
+                p.details["method"] = self._geo_method(ctx.d, str(v)) or v
+                p.from_file.append("method")
+                continue
             if v and k in ("method", "amount", "paid_at", "wallet"):
                 p.details[k] = v
         if ctx.media and not ctx.media_read and not ctx.not_receipt:
@@ -1146,8 +1181,12 @@ class Engine:
             p.details.setdefault("wallet", f"ends with {f['sender_last4']} (from the receipt)")
         p.receipt_fields = dict(f)
         unsure = {"amount": "amount", "datetime": "paid_at"}
-        p.receipt_unsure = [unsure[k] for k in str(f.get("unsure") or "").split(",") if k in unsure
-                            and "(from the receipt)" in str(p.details.get(unsure[k]) or "")]
+        p.receipt_unsure = [unsure[k] for k in str(f.get("unsure") or "").split(",") if k in unsure]
+        for key in p.receipt_unsure:
+            # retest 18.12 п.1: a value read with low certainty is never shown to the player to confirm; it is only
+            # in the card («read by the bot, check against the file»), and the player is asked as if it was not read
+            if "(from the receipt)" in str(p.details.get(key) or ""):
+                p.details.pop(key)
         pages = [x for x in ctx.seen if getattr(x, "kind", "") == "avabet_page" and x.fields.get("amount")]
         if pages:  # retest 11.12 п.1: the colleague sees that the AvaBet page next to the receipt is not the receipt
             p.details["other_screens"] = "; ".join(
@@ -1180,51 +1219,14 @@ class Engine:
             p.details["paid_at"] = f"{first} (from the receipt)"
             p.receipt_when = when_from_receipt(first) or p.receipt_when
 
-    async def _receipt_check(self, ctx: _Ctx) -> bool:
-        """16.12 (retest 11.12: the balance 401.51 taken as the amount, the time of the first SMS): an amount / date
-        the server read with low certainty is shown to the player with Yes / No before it goes to the card or
-        decides the waiting time. "No" (or other numbers typed) drops it, and the usual questions ask for it."""
-        d, a = ctx.d, ctx.analysis
-        p = d.payment
-        assert p is not None
-        if d.awaiting == "receipt_check":
-            d.awaiting = None
-            answer = ctx.receipt_check or (
-                "yes" if _RECEIPT_YES.search(ctx.words or "") else
-                "no" if _RECEIPT_NO.search(ctx.words or "") else None)
-            if any(k in a.payment_details for k in ("amount", "paid_at")):
-                answer = "no"  # the player wrote the right numbers: merged above, they replace the receipt's
-            for key in p.receipt_unsure:
-                value = str(p.details.get(key) or "")
-                if "(from the receipt)" not in value:
-                    continue
-                if answer == "yes":
-                    p.details[key] = value.replace("(from the receipt)", "(from the receipt, confirmed by the client)")
-                elif answer == "no":
-                    p.details.pop(key, None)
-                    p.details["receipt_check"] = "the client said the receipt shows another " + \
-                        " / ".join("amount" if k == "amount" else "date" for k in p.receipt_unsure)
-                    if key == "paid_at":
-                        p.receipt_when = {}
-                else:
-                    p.details[key] = value.replace("(from the receipt)", "(from the receipt, not confirmed)")
-            note(f"receipt_check_{answer or 'no_answer'}")
-            p.receipt_unsure = []
-            return False
-        if not p.receipt_unsure or p.receipt_checked:
-            return False
-        p.receipt_checked = True
-        shown = [str(p.details[k]).replace(" (from the receipt)", "") for k in ("amount", "paid_at")
-                 if k in p.details and "(from the receipt)" in str(p.details[k])]
-        self._await(d, "receipt_check")
-        await self._say(ctx, Task.CONFIRM_RECEIPT, options=RECEIPT_CHECK_OPTIONS,
-                        facts=tuple(f"read on the receipt: {v}" for v in shown))
-        return True
-
     def _check_mismatch(self, ctx: _Ctx) -> None:
-        """The amount / date the player wrote differ from the receipt he sent: noted for L1, asked once politely."""
+        """The amount / date / method the player wrote differ from the receipt he sent: only noted for L1.
+
+        Retest 18.12 п.1: the player is never asked «which amount is right?» (he answered with his wallet number, or
+        insisted on 4500 and the card said the receipt's 450 was «confirmed by the client»). The card gets both values
+        and the line «amounts do not match»; the note follows what the player wrote last."""
         p = ctx.d.payment
-        if p is None or not p.receipt_fields or p.mismatch_noted or len(p.receipts) > 1:
+        if p is None or not p.receipt_fields or len(p.receipts) > 1:
             return
         rf, problems = p.receipt_fields, []
         said = p.details.get("amount") or ""
@@ -1243,10 +1245,12 @@ class Engine:
             if a_ and b_ and a_ != b_:  # retest 11.12 п.6: "Etisalat Cash" in the words, Vodafone Cash on the receipt
                 problems.append(f"method: the client wrote «{said}», the receipt is from {rf['method']}")
         if problems:
+            if not p.mismatch_noted:
+                note("receipt_mismatch")
             p.mismatch_noted = True
             p.details["receipt_mismatch"] = "; ".join(problems)
-            ctx.mismatch = p.details["receipt_mismatch"]
-            note("receipt_mismatch")
+        else:
+            p.details.pop("receipt_mismatch", None)
 
     async def _collect_details(self, ctx: _Ctx, first: bool = False) -> None:
         """> 24h: collect what L1 needs before the hand-off (test review «Какие данные бот собирает»).
@@ -1277,20 +1281,10 @@ class Engine:
                     elif re.search(r"\d", ctx.text.translate(_INDIC_DIGITS)):
                         ctx.bad_wallet = (ctx.text[:60], check)
                     # no digits: "вывод не пришел" after "your wallet number?" is not the wallet (retest 11.12)
-                elif p.mismatch_asked != key:
+                elif key == "amount" and _not_an_amount(ctx.text, p.details.get("wallet")):
+                    pass  # retest 18.12 п.1: "01012345678" after «what amount?» is not the amount
+                else:
                     p.details.setdefault(key, ctx.text[:200])
-        if not first and p.mismatch_asked and asked == p.mismatch_asked and not ctx.media and ctx.text \
-                and not pushback:
-            # retest 11.12 п.6: «you wrote 5000 EGP, the receipt shows 500 EGP - which is right?»: the card gets the
-            # amount the player confirmed; the note about the difference with the receipt stays
-            key = p.mismatch_asked
-            value = str(a.payment_details.get(key) or ctx.text)[:200].split(" (confirmed")[0]
-            if key == "method":
-                p.details[key] = self._geo_method(d, value) or value
-            else:
-                p.details[key] = f"{value} (confirmed by the client)"
-            p.details["receipt_mismatch"] = f"{p.details.get('receipt_mismatch', '')}; the client confirmed: {value}"
-            p.mismatch_asked = None
         if pushback:
             p.pushback += 1
             if p.pushback >= 2 or not asked:
@@ -1301,14 +1295,6 @@ class Engine:
                             facts=("the user is irritated and did not answer: acknowledge the feeling, explain in one "
                                    "sentence why exactly this item helps to find the payment faster, then ask it in "
                                    "OTHER words than your previous message",))  # п.11/12
-            return
-
-        if ctx.mismatch:  # the receipt says another amount / date than the player: ask once before L1
-            missing = {"amount": "amount", "date": "paid_at", "method": "method"}[ctx.mismatch.split(":")[0]]
-            p.details_asked.append(missing)
-            p.mismatch_asked = missing
-            self._await(d, "payment_details")
-            await self._say(ctx, Task.COLLECT_PAYMENT_DETAILS, missing=missing, options=self._detail_options(d, missing))
             return
 
         if ctx.bad_wallet and p.wallet_retries < self.cfg.wallet_retries and "wallet" not in p.details:
@@ -1464,9 +1450,6 @@ class Engine:
             facts = facts + ("the payment methods are shown as buttons under your message: do NOT list or name them "
                              "in the text, just ask which method it was",)
         facts = facts + self._media_facts(ctx, task)
-        if ctx.mismatch and task not in (Task.HANDOFF, Task.RISK_SUPPORT):
-            facts = facts + (f"what the user wrote differs from the receipt they sent ({ctx.mismatch}). Mention it "
-                             "politely in ONE short sentence and ask which is right; do not accuse, it may be a typo",)
         if ctx.corrected:
             facts = facts + ("the user corrected the time / their time zone: they are right. Apologise in ONE short "
                              "phrase for the wrong count, do not argue and do not repeat the old number, continue "
@@ -1732,11 +1715,14 @@ class Engine:
         if receipts:
             facts.append("the receipt in the [attached ...] line was read by the server: take the method, amount, date "
                           "and time and status ONLY from it, and do NOT ask again for what it shows")
+            facts.append("never ask the user to confirm what was read from the file («is that right?», «is this "
+                         "correct?») and never ask which amount / date is right, even if the file differs from what "
+                         "the user wrote: a specialist checks the file")  # retest 18.12 п.1
             if time_task:  # retest 8.12 п.6: "сколько прошло времени?" as if no receipt had come
                 shown = next((str(x.fields["amount"]) for x in receipts if x.fields.get("amount")), None)
                 facts.append("start with ONE short phrase that you received the receipt (name only what the [attached "
-                             "...] line lists, e.g. the amount); its date and time could not be read, so then ask the "
-                             "question of your task")
+                             "...] line lists, e.g. the amount); the waiting time is not taken from the receipt, so "
+                             "then ask the question of your task")
                 if shown:  # retest 11.12 п.6: "the amount and the date on the photo are unclear" - the amount was read
                     facts.append(f"the amount on the receipt IS read: {shown}. Name it as read; never say the amount "
                                  "is unclear or ask for it. Only the date and time are not on the receipt")
@@ -1993,9 +1979,10 @@ class Engine:
             method = OTHER_METHOD if idx == "other" else methods[int(idx)] if idx.isdigit() and int(idx) < len(methods) else None
             return {"method": method, "label": method} if method else {}
         if variant.startswith("wait:"):
-            return {"wait_hours": {o.id: h for o, h in WAIT_OPTIONS}.get(variant)}
-        if variant in ("receipt:yes", "receipt:no"):
-            return {"receipt_check": variant.split(":", 1)[1], "label": variant}
+            day = {o.id: v for o, v in WAIT_DAY_OPTIONS}.get(variant)
+            if isinstance(day, dict):  # retest 18.12 п.2: "Today" / "Yesterday": the hours are counted by code
+                return {"payment_when": dict(day)}
+            return {"wait_hours": day if day is not None else {o.id: h for o, h in WAIT_OPTIONS}.get(variant)}
         if variant.startswith("confirm:"):
             return {"confirmation": variant.split(":", 1)[1]}
         if variant in d.offered:  # a free-form button the model offered in its last answer
@@ -2021,6 +2008,9 @@ class Engine:
         if forced.get("wait_hours") is not None:
             changes.update(wait_hours=forced["wait_hours"], wait_hours_max=forced["wait_hours"], understood=True,
                            signal="progress", noise=False)
+        if forced.get("payment_when"):
+            changes.update(payment_when=forced["payment_when"], wait_hours=None, wait_hours_max=None,
+                           understood=True, signal="progress", noise=False)
         if forced.get("confirmation") in ("yes", "no"):
             changes.update(confirmation=forced["confirmation"], gratitude=False, understood=True, noise=False,
                            signal="closing" if forced["confirmation"] == "yes" else "not_helped")
@@ -2150,12 +2140,15 @@ class Engine:
     def _card_payment_lines(self, d: Dialogue) -> list[str]:
         """17.12 (the choice of the customer after the retest): the card keeps apart what the CLIENT said and what
         the bot READ in the file. A value read in the file never stands in the client's fields; it goes to its own
-        block marked «read by the bot, check against the file» (OCR can take the balance for the amount)."""
+        block marked «read by the bot, check against the file» (OCR can take the balance for the amount).
+
+        Retest 18.12 п.1: nothing read in the file is marked «confirmed by the client» (the player is never asked to
+        confirm it); a difference with the player's words is a line «amounts do not match» with both values."""
         p = d.payment
         assert p is not None
-        out = ["  CLIENT'S WORDS:"]
+        out = ["  CLIENT'S WORDS (со слов игрока):"]
         for k in ("method", "amount", "paid_at", "wallet"):
-            value = str(p.details.get(k) or "")
+            value = str(p.details.get(k) or "").replace(" (confirmed by the client)", "")
             if not value or "(from the receipt" in value or value == RECEIPT_METHOD or k in p.from_file:
                 out.append(f"    {k}: not said by the client")
                 continue
@@ -2163,8 +2156,11 @@ class Engine:
         for k in ("method_user_words", "wallet_note", "receipt_note"):
             if k in p.details:
                 out.append(f"    {k}: {p.details[k]}")
+        seen_method = p.details.get("method") if "method" in p.from_file else None
         if "receipt" not in p.details:
             out.append("  receipt / screenshot: not received")
+            if seen_method and seen_method not in (OTHER_METHOD, RECEIPT_METHOD):
+                out.append(f"  method read by the bot on a screenshot (проверить по файлу): {seen_method}")
             return out
         out.append(f"  receipt: {p.details['receipt']}")
         out.append("  READ BY THE BOT FROM THE FILE (прочитано ботом, проверить по файлу):")
@@ -2178,17 +2174,18 @@ class Engine:
                 if key == "datetime":
                     value = self._paid_at_for_card(d, f"{value} (from the receipt)").replace(
                         " (from the receipt)", "")
-                note_ = ""
-                if key in ("amount", "datetime"):
-                    said = str(p.details.get("amount" if key == "amount" else "paid_at") or "")
-                    note_ = (" - confirmed by the client" if "confirmed by the client" in said else
-                             " - the client said it is NOT this" if "receipt_check" in p.details
-                             and ("amount" if key == "amount" else "date") in p.details["receipt_check"] else "")
-                out.append(f"    {label}: {value}{note_}")
+                unsure = {"amount": "amount", "datetime": "paid_at"}.get(key) in (p.receipt_unsure or [])
+                out.append(f"    {label}: {value}" + (" (read with low certainty)" if unsure else ""))
                 shown = True
         if not shown:
             out.append("    nothing could be read, see the file")
-        for k in ("receipts", "other_screens", "receipt_mismatch", "receipt_duplicate"):
+        titles = {"amount": "AMOUNTS DO NOT MATCH (суммы не совпадают)", "date": "DATES DO NOT MATCH (даты не совпадают)",
+                  "method": "METHODS DO NOT MATCH (методы не совпадают)"}
+        for problem in str(p.details.get("receipt_mismatch") or "").split("; "):
+            what, _, rest = problem.partition(": ")
+            if what in titles:
+                out.append(f"  {titles[what]}: {rest}")
+        for k in ("receipts", "other_screens", "receipt_duplicate"):
             if k in p.details:
                 out.append(f"  {k}: {p.details[k]}")
         return out
@@ -2271,12 +2268,13 @@ DOCS_REQUEST_FACT = (
     "attach a photo of the main page of the passport and of the page with the registration address, give the "
     "account number and describe the situation. Do not list the general withdrawal conditions and do not ask "
     "about the method or the status")
-# 16.12: «on the receipt I see X, date Y - is that right?» when the server read them with low certainty
-RECEIPT_CHECK_OPTIONS = (Option("receipt:yes", "Yes, that's right"), Option("receipt:no", "No, it's different"))
-_RECEIPT_YES = re.compile(r"^\W*(?:yes|yep|yeah|right|correct|ok|да|верно|правильно|ага|نعم|ايوه|أيوه|اه|صح|صحيح|تمام|"
-                          r"oui|exact|correct|sí|si|correcto|ndiyo|ndio|sawa|evet|doğru)\b", re.I)
-_RECEIPT_NO = re.compile(r"^\W*(?:no|nope|wrong|not right|нет|неверно|не так|لا|غلط|خطأ|non|faux|incorrecto|hapana|"
-                         r"hayır|yanlış)\b", re.I)
+# Retest 18.12 п.2: the player's own words say something about the time (a number, a day, a part of the day)
+_WHEN_WORDS = re.compile(
+    r"hour|\bhrs?\b|\d\s*h\b|minute|\bmins?\b|\bdays?\b|week|today|yesterday|\bago\b|morning|evening|night|"
+    r"час|минут|\bдн|\bдень|сутк|суток|недел|сегодня|вчера|позавчера|назад|утр|вечер|ноч|"
+    r"ساع|دقيق|يوم|ايام|أيام|اسبوع|أسبوع|النهارد|امبارح|إمبارح|أمس|امس|صباح|مساء|بالليل|"
+    r"heure|jour|semaine|hier|aujourd|matin|soir|hora|minuto|d[ií]a|semana|hoy|ayer|ma[nñ]ana|tarde|noche|"
+    r"saat|dakika|gün|hafta|bugün|dün|\bsaa\b|\bsiku\b|\bwiki\b|\bleo\b|\bjana\b", re.I)
 PAYMENT_TOPIC_OPTIONS = (Option("top:deposit_missing", "Deposit"), Option("top:withdrawal_missing", "Withdrawal"))
 # Retest 2.12: the buttons under the fixed answers of playbook.py -> what the click means
 PLAY_BUTTONS: dict[str, dict] = {
@@ -2306,6 +2304,7 @@ GUEST_LAST_FACT = (
     "step by step, and the support e-mail of the topic for the case it still does not work. Do not ask the user to "
     "log in to reach an operator")
 
+# 16.12: «on the receipt I see X, date Y - is that right?» when the server read them with low certainty
 
 _INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
@@ -2321,6 +2320,14 @@ def _method_key(name: str) -> str:
         if any(m in n for m in marks):
             return key
     return ""
+
+
+def _time_in_words(words: str) -> bool:
+    """Retest 18.12 п.2: the player's own words say when the payment was (hours, a date, a clock time, a day)."""
+    return bool(words) and (date_in_text(words) is not None
+                            or local_time_in_text(words) is not None
+                            or bool(re.search(r"\d{1,2}\s*[:.]\s*\d{2}|\d{1,2}\s*(?:am|pm)\b", words.translate(_INDIC_DIGITS), re.I))
+                            or bool(_WHEN_WORDS.search(words)))
 
 
 def _not_an_amount(value: str, *wallets) -> bool:
