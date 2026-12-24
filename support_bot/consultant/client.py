@@ -1,4 +1,7 @@
-"""HTTP client for the Consultant bot API (POST /bot/{token}/messages etc.)."""
+"""HTTP client for the Consultant bot API (POST .../{token}/messages etc.).
+
+The path differs between installations (/bot/{token}, /stg/chatbot/{token}), so the address is a template, see api_root.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -33,6 +36,19 @@ class ConsultantClient(Protocol):
     async def get_chat_messages(self, chat_id: str, skip: int = 0, limit: int = 100) -> dict[str, Any]: ...
 
 
+def api_root(address: str, token: str) -> str:
+    """The address all methods start with.
+
+    ``address`` is either a template with {token}, as the Consultant team gives it
+    (https://host/stg/chatbot/{token}/messages, the final /messages is optional), or only a host (https://host):
+    then the path from the integration document is used, /bot/{token}.
+    """
+    address = address.strip().rstrip("/")
+    if "{token}" not in address:
+        return f"{address}/bot/{token}"
+    return address.removesuffix("/messages").replace("{token}", token)
+
+
 class HttpConsultantClient:
     def __init__(
         self,
@@ -43,7 +59,7 @@ class HttpConsultantClient:
         retries: int = 2,
         http: httpx.AsyncClient | None = None,
     ):
-        self._base = f"{base_url.rstrip('/')}/bot/{token}"
+        self._base = api_root(base_url, token)
         self._retries = retries
         self._http = http or httpx.AsyncClient(timeout=timeout)
 
@@ -77,7 +93,7 @@ class HttpConsultantClient:
                 log.warning("Consultant %s %s transport error (attempt %d): %s", method, path, attempt + 1, exc)
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
-            if resp.status_code == 200:
+            if resp.is_success:
                 return resp
             if resp.status_code == 403:
                 raise ChatForbidden(resp.status_code, resp.text)

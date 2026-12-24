@@ -3,8 +3,11 @@
 Run:  uvicorn support_bot.app:create_app --factory --host 0.0.0.0 --port 8000
 
 Environment:
-  CONSULTANT_BASE_URL   default https://cons-suph.top
-  CONSULTANT_BOT_TOKEN  bot token (required for real traffic)
+  CONSULTANT_API_URL    API address with {token} in it, as the Consultant team gives it, e.g.
+                        https://consdesk.com/stg/chatbot/{token}/messages
+  CONSULTANT_BASE_URL   used when CONSULTANT_API_URL is empty: only the host, the path is /bot/{token};
+                        default https://cons-suph.top
+  CONSULTANT_BOT_TOKEN  bot token (required)
   WEBHOOK_SECRET        optional; if set, webhook URL is /webhook/<secret>
                         (Consultant has no webhook authentication yet)
   DEBOUNCE_SECONDS      glue consecutive client messages, default 2.0
@@ -60,7 +63,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
-from .consultant.client import HttpConsultantClient
+from .consultant.client import HttpConsultantClient, api_root
 from .consultant.models import parse_event
 from .core.budget import InMemoryBudget
 from .core.engine import Engine, EngineConfig
@@ -290,14 +293,25 @@ def setup_logging() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def build_consultant() -> HttpConsultantClient:
+    token = os.environ.get("CONSULTANT_BOT_TOKEN", "").strip()
+    if not token:  # without it the bot would accept chats and never answer; not running = the chats go to operators
+        raise RuntimeError("CONSULTANT_BOT_TOKEN is empty: copy the token from the bot card in the Consultant office")
+    address = os.environ.get("CONSULTANT_API_URL", "").strip()
+    if address and "{token}" not in address:
+        raise RuntimeError("CONSULTANT_API_URL must contain {token}, e.g. https://host/chatbot/{token}/messages")
+    if not address:
+        address = os.environ.get("CONSULTANT_BASE_URL", "").strip() or "https://cons-suph.top"
+    client = HttpConsultantClient(address, token)
+    log.info("Consultant API: %s", api_root(address, "***"))
+    return client
+
+
 def create_app() -> FastAPI:
     setup_logging()
+    client = build_consultant()
     kb = InMemoryKB.from_path(Path(os.environ.get("KB_PATH", DATA / "kb.md")))
     engine = build_engine(kb)
-    client = HttpConsultantClient(
-        os.environ.get("CONSULTANT_BASE_URL", "https://cons-suph.top"),
-        os.environ.get("CONSULTANT_BOT_TOKEN", "missing-token"),
-    )
     dispatcher = Dispatcher(
         engine, client,
         debounce_seconds=float(os.environ.get("DEBOUNCE_SECONDS", "2.0")),

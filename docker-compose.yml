@@ -1,5 +1,7 @@
 services:
+  # Demo for the testers: /demo, /admin/stats
   bot:
+    image: ai_support_bot
     build:
       context: .
       args:
@@ -30,6 +32,43 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
 
+  # Live bot: the Consultant webhook. The same image and .env as the demo, its own state in Redis and its own logs.
+  # Starts only with COMPOSE_PROFILES=live in .env (deploy/connect_consultant.sh writes it).
+  live:
+    image: ai_support_bot
+    pull_policy: never   # built by the service "bot"
+    profiles: ["live"]
+    container_name: ai_support_bot_live
+    # no access log: the webhook secret is a part of the URL
+    command: ["uvicorn", "support_bot.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--no-access-log"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LOG_DIR: /app/logs
+      REDIS_URL: redis://redis:6379/0
+      REDIS_PREFIX: avabot_live   # chats and the escalation budget are not mixed with the demo
+      ADMIN_PII_RAW: "0"          # real players: never show the original personal data
+    depends_on:
+      redis:
+        condition: service_healthy
+      bot:
+        condition: service_started
+    volumes:
+      - live_logs:/app/logs
+    ports:
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 40s   # answers that are being written are sent before an update
+    mem_limit: 3g
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
   # Dialogue state, escalation budget and masked data: survive restarts and updates of the bot.
   # No published port: reachable only from the bot inside the Docker network.
   redis:
@@ -51,6 +90,7 @@ services:
 
 volumes:
   bot_logs:
+  live_logs:
   redis_data:
 
 # Optional: a local vision model for the privacy gateway (needs an NVIDIA GPU with 16-24 GB, not this server).
