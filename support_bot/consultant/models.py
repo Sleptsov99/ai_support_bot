@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    # an ID that comes as a number where the document shows a string must not cost the whole event
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, coerce_numbers_to_str=True)
 
 
 # --------------------------------------------------------------------- events
@@ -55,11 +56,11 @@ class ClientMessage(_Model):
     type_: Literal["ClientMessage"] = Field(alias="$type")
     chat_id: str = Field(alias="chatId")
     conversation_id: str | None = Field(default=None, alias="conversationId")
-    project_id: int | None = Field(default=None, alias="projectId")
+    project_id: int | str | None = Field(default=None, alias="projectId")  # a hex string in the test widget
     channel: str | None = None  # Web / WebMobi / App_Windows / App_iOs / App_Android / unknown
     language_code: str | None = Field(default=None, alias="languageCode")
-    message_id: int | None = Field(default=None, alias="messageId")
-    reply_message_id: int | None = Field(default=None, alias="replyMessageId")
+    message_id: int | str | None = Field(default=None, alias="messageId")
+    reply_message_id: int | str | None = Field(default=None, alias="replyMessageId")
     text: str | None = None
     media: list[MediaDocument] = Field(default_factory=list)
     medias: list[MediaDocument] = Field(default_factory=list)
@@ -148,7 +149,7 @@ class _Reaction(_Model):
 class BotMessage(_Reaction):
     type_: Literal["BotMessage"] = Field(default="BotMessage", alias="$type")
     chat_id: str = Field(alias="chatId")
-    reply_message_id: int | None = Field(default=None, alias="replyMessageId")
+    reply_message_id: int | str | None = Field(default=None, alias="replyMessageId")
     text: str | None = Field(default=None, max_length=4096)
     media_id: list[str] | None = Field(default=None, alias="mediaId")
     reply_markup: ChatReplyMarkup | None = Field(default=None, alias="replyMarkup")
@@ -157,7 +158,7 @@ class BotMessage(_Reaction):
 class BotReplyMessage(_Reaction):
     type_: Literal["BotReplyMessage"] = Field(default="BotReplyMessage", alias="$type")
     chat_id: str = Field(alias="chatId")
-    reply_message_id: int | None = Field(default=None, alias="replyMessageId")
+    reply_message_id: int | str | None = Field(default=None, alias="replyMessageId")
     text: str | None = Field(default=None, max_length=4096)
     media_id: list[str] | None = Field(default=None, alias="mediaId")
     reply_markup: ChatReplyMarkup | None = Field(default=None, alias="replyMarkup")

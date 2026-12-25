@@ -338,10 +338,11 @@ DEEPSEEK_API_KEY=sk-... python scripts/try_cases.py 3      # только тре
 ### Боевой режим
 
 ```bash
-CONSULTANT_BOT_TOKEN=... ANTHROPIC_API_KEY=... KB_PATH=support_bot/data/kb.md \
+CONSULTANT_API_URL='https://host/chatbot/{token}/messages' CONSULTANT_BOT_TOKEN=... ANTHROPIC_API_KEY=... \
   uvicorn support_bot.app:create_app --factory --port 8000
 ```
 
+На сервере: сервис `live` в `docker-compose.yml`, подключение по шагам в `DEPLOY.md`.
 Webhook: `POST /webhook` (или `/webhook/<WEBHOOK_SECRET>`). Все переменные окружения с дефолтами описаны в
 шапке `support_bot/app.py`. Основные: модели `CLAUDE_ANALYZE_MODEL` / `CLAUDE_COMPOSE_MODEL` (по умолчанию
 `claude-opus-5-5`), `LLM_PROVIDER=deepseek` + `DEEPSEEK_API_KEY` (модель `deepseek-chat`), `PIVOT_LANGUAGES`, `PAYMENT_SILENCE_SECONDS` (0, выкл.), `BOT_MARKDOWN` (0), `CONTACT_MEMORY_HOURS` (0, выкл.),
@@ -386,7 +387,7 @@ Consultant --POST /webhook--> app.py --(200, пустое тело сразу)
      core/claude_llm.py + core/prompts.py (кешированный префикс: правила + KB + эталонные диалоги)
                                  |
                                  v
-              consultant/adapter.py -> consultant/client.py -> POST /bot/{token}/messages
+              consultant/adapter.py -> consultant/client.py -> POST CONSULTANT_API_URL
 ```
 
 Один ход:

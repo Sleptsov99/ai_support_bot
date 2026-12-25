@@ -134,6 +134,40 @@ nginx -t && systemctl reload nginx
 `docker-compose.yml`, наружу не открыт), поэтому обновление и перезапуск не сбрасывают открытые диалоги.
 Счётчики на /admin/stats после перезапуска начинаются заново, полные логи остаются в файлах.
 
+## Подключение к Консультанту
+
+Демо и боевой бот работают рядом из одного образа: `bot` (порт 8000, `/demo`) и `live` (порт 8001, вебхук).
+Состояние в Redis и логи у них раздельные, `.env` общий.
+
+1. Залить новую версию (см. «Обновление»), затем на сервере:
+   ```bash
+   bash /opt/ai_support_bot/deploy/connect_consultant.sh
+   ```
+   Скрипт спросит адрес API (вместе с `{token}`, как его даёт поддержка), токен и секрет вебхука, запишет их в `.env`,
+   запустит `live`, добавит одну строку в конфиг nginx и проверит вебхук и токен. Повторный запуск безопасен,
+   Enter оставляет сохранённое значение. Прежний `.env` лежит в `.env.bak`.
+2. Адрес вебхука в карточке бота: `https://ai.avalink.co/webhook/<WEBHOOK_SECRET>`.
+3. После тестов вернуть правило «к оператору только игроки с ID»: запустить скрипт ещё раз и ответить `n`
+   на вопрос про игроков без ID (`L1_ONLY_AUTHORIZED=1`).
+
+```bash
+docker compose logs -f live                                  # события и ответы боевого бота
+docker compose exec live python scripts/check_consultant.py  # принимает ли Консультант адрес и токен
+docker compose stop live                                     # выключить боевого бота, демо останется
+```
+
+Статистика боевого бота: https://ai.avalink.co/live/stats (пароль тот же, что у демо).
+
+Если бот молчит, посмотрите `docker compose logs --tail 50 live`:
+
+* `webhook rejected: ... wrong secret`: адрес вебхука в карточке бота не совпадает с `WEBHOOK_SECRET` в `.env`;
+* нет ни `event ...`, ни `webhook rejected`: запросы не доходят до сервера. Проверьте привязку бота к проекту
+  и не блокирует ли запросы Cloudflare (Security → Events);
+* `Consultant rejected ...: 401 / 404`: неверный токен или адрес API;
+* `a live operator is in the chat, the bot steps back`: бот принял чужое сообщение в истории чата за оператора
+  (например, приветствие самого проекта). Поставьте `FETCH_HISTORY=0` в `.env` и выполните `docker compose up -d`;
+* `bad webhook payload`: формат события отличается от описанного в интеграции, пришлите эту строку разработчику.
+
 ## Логи и мониторинг
 
 **Страница статистики:** https://ai.avalink.co/admin/stats (тот же пароль, что у демо). Обновляется каждые 30 секунд,
@@ -192,7 +226,3 @@ docker compose logs -f              # логи в реальном времен�
 docker compose restart              # перезапуск
 docker compose down                 # остановить
 ```
-
-Подключение к настоящему Consultant: заполнить `CONSULTANT_BOT_TOKEN` и `WEBHOOK_SECRET` в `.env`,
-раскомментировать блок `/webhook/` в конфиге nginx. Webhook в Consultant: `https://ai.avalink.co/webhook/<WEBHOOK_SECRET>`.
-Сейчас контейнер запускает демо-режим, для боевого режима нужна отдельная команда запуска (`support_bot.app:create_app`).

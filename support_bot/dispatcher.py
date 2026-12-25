@@ -69,6 +69,7 @@ class Dispatcher:
         self.fragment_debounce = debounce_seconds if fragment_debounce_seconds is None else fragment_debounce_seconds
         self.fetch_history = fetch_history
         self.tag_map = tag_map or {}
+        self._pinged = False
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._pending: dict[str, list[IncomingMessage]] = {}  # received, not answered yet
         self._gen: dict[str, int] = defaultdict(int)  # +1 on every new message of the chat
@@ -82,6 +83,11 @@ class Dispatcher:
 
     def submit(self, event: Event) -> None:
         """Called from the webhook handler; never blocks."""
+        if not isinstance(event, (PingActivity, UnknownEvent)):
+            log.info("event %s chat %s", event.type_, event.chat_id)
+        elif isinstance(event, PingActivity) and not self._pinged:
+            self._pinged = True
+            log.info("event PingActivity: Consultant reaches the webhook (next pings are not logged)")
         if isinstance(event, PingActivity):
             self._spawn(self._pong())
         elif isinstance(event, SetChat):
