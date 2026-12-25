@@ -31,3 +31,27 @@ def test_ids_of_any_type_do_not_lose_the_message():
     ev = parse_event({"$type": "ClientMessage", "chatId": 77, "projectId": "811b742efa9d4ac2877f75beee96fbbea",
                       "messageId": "65f0", "client": {"id": 12345}, "text": "hi"})
     assert (ev.chat_id, ev.client.id, ev.message_id, ev.text) == ("77", "12345", "65f0", "hi")
+
+
+async def test_rejected_webhook_is_logged_without_the_secret(caplog):
+    import httpx
+
+    from support_bot.app import build_app
+
+    class Sink:
+        events = []
+
+        def submit(self, event):
+            self.events.append(event)
+
+    app = build_app(Sink(), "right-secret-0123456789")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bot") as c:
+        assert (await c.post("/webhook/wrong-secret", json={"$type": "PingActivity"})).status_code == 404
+        assert (await c.post("/webhook", json={"$type": "PingActivity"})).status_code == 404
+        assert (await c.get("/webhook/right-secret-0123456789")).status_code == 405
+        assert not Sink.events
+        for path in ("/webhook/right-secret-0123456789", "/webhook/right-secret-0123456789/"):
+            assert (await c.post(path, json={"$type": "PingActivity"})).status_code == 200
+    lines = [r.getMessage() for r in caplog.records if "webhook rejected" in r.getMessage()]
+    assert len(lines) == 3 and "wrong secret: 12 characters" in lines[0] and "no secret" in lines[1]
+    assert not any("wrong-secret" in line or "right-secret" in line for line in lines)

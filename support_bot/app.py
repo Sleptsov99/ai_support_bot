@@ -97,7 +97,23 @@ def build_app(dispatcher: Dispatcher, webhook_secret: str | None = None) -> Fast
         dispatcher.submit(event)
         return Response(status_code=200)  # empty body; reactions go via POST /messages
 
+    @app.middleware("http")
+    async def log_rejected_webhooks(request: Request, call_next) -> Response:
+        """The access log is off (the secret is in the URL), so a wrong address in Consultant must be seen here."""
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/webhook") and response.status_code != 200:
+            got = path.removeprefix("/webhook").strip("/")
+            why = ("the address has no secret" if webhook_secret and not got else
+                   f"wrong secret: {len(got)} characters, WEBHOOK_SECRET has {len(webhook_secret)}"
+                   if webhook_secret and got != webhook_secret else "wrong method or path")
+            log.warning("webhook rejected: %s %d, %s; from %s, %.80r", request.method, response.status_code, why,
+                        request.headers.get("x-real-ip") or (request.client.host if request.client else "?"),
+                        request.headers.get("user-agent", ""))
+        return response
+
     if webhook_secret:
+        @app.post("/webhook/{secret}/", include_in_schema=False)
         @app.post("/webhook/{secret}")
         async def webhook_secret_route(secret: str, request: Request) -> Response:
             if secret != webhook_secret:

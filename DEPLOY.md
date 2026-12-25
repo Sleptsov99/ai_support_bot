@@ -160,7 +160,8 @@ docker compose stop live                                     # выключит�
 
 Если бот молчит, посмотрите `docker compose logs --tail 50 live`:
 
-* нет строк `event ...`: Консультант не доходит до вебхука. Проверьте адрес в карточке бота, привязку к проекту
+* `webhook rejected: ... wrong secret`: адрес вебхука в карточке бота не совпадает с `WEBHOOK_SECRET` в `.env`;
+* нет ни `event ...`, ни `webhook rejected`: запросы не доходят до сервера. Проверьте привязку бота к проекту
   и не блокирует ли запросы Cloudflare (Security → Events);
 * `Consultant rejected ...: 401 / 404`: неверный токен или адрес API;
 * `a live operator is in the chat, the bot steps back`: бот принял чужое сообщение в истории чата за оператора
