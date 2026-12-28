@@ -25,13 +25,17 @@ import logging
 import time
 from collections import defaultdict
 
-from .consultant.adapter import to_incoming, to_reactions
+from .consultant.adapter import simpler, to_incoming, to_reactions
 from .consultant.client import ChatForbidden, ConsultantClient, ConsultantError
 from .consultant.models import (
+    BotMessage,
+    BotReplyMessage,
     ClientMessage,
     Event,
+    InvokeOperator,
     PingActivity,
     PongActivity,
+    Reaction,
     SetChat,
     UnknownEvent,
     UnsetChat,
@@ -289,7 +293,7 @@ class Dispatcher:
     async def _send(self, chat: str, outcome: Outcome) -> None:
         for reaction in to_reactions(chat, outcome.actions, self.tag_map):
             try:
-                await self.client.send(reaction)
+                await self._send_one(chat, reaction)
             except ChatForbidden:
                 log.warning("chat %s: Consultant returned 403, bot can no longer write there", chat)
                 await self.engine.mark_unreachable(chat)
@@ -297,3 +301,39 @@ class Dispatcher:
             except ConsultantError as exc:  # 400 on one reaction: still send the rest (the hand-off above all)
                 log.error("chat %s: Consultant rejected %s: %s", chat, type(reaction).__name__, exc)
                 MONITOR.error("consultant", f"{type(reaction).__name__}: {exc}", chat)
+                if exc.status == 400 and isinstance(reaction, (BotMessage, BotReplyMessage)) and not any(
+                        isinstance(a, HandOff) for a in outcome.actions):
+                    await self._give_up(chat)
+                    return
+
+    async def _send_one(self, chat: str, reaction: Reaction) -> None:
+        """An answer rejected by the validation (400) is sent again in a plainer form."""
+        try:
+            await self.client.send(reaction)
+            return
+        except ConsultantError as exc:
+            if exc.status != 400:
+                raise
+            error = exc
+        for plain in simpler(reaction):
+            try:
+                await self.client.send(plain)
+            except ConsultantError as exc:
+                if exc.status != 400:
+                    raise
+                continue
+            log.error("chat %s: Consultant rejected %s, sent as a plain %s%s: %s", chat, type(reaction).__name__,
+                      type(plain).__name__, "" if plain.reply_markup else " without buttons", error)
+            MONITOR.error("consultant", f"{type(reaction).__name__} sent in a plainer form: {error}", chat)
+            return
+        raise error
+
+    async def _give_up(self, chat: str) -> None:
+        """No form of the answer is accepted: an operator is better than silence."""
+        log.error("chat %s: no answer could be delivered, calling an operator", chat)
+        try:
+            await self.client.send(InvokeOperator(chat_id=chat))
+        except ConsultantError as exc:
+            log.error("chat %s: could not call an operator: %s", chat, exc)
+            return
+        await self.engine.mark_unreachable(chat)

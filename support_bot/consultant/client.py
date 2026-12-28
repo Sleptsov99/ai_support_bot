@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 class ConsultantError(Exception):
     def __init__(self, status: int, body: str = ""):
-        super().__init__(f"Consultant API error {status}: {body[:200]}")
+        super().__init__(f"Consultant API error {status}: {body[:2000]}")
         self.status = status
         self.body = body
 

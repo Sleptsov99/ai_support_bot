@@ -162,8 +162,9 @@ class BotReplyMessage(_Reaction):
     text: str | None = Field(default=None, max_length=4096)
     media_id: list[str] | None = Field(default=None, alias="mediaId")
     reply_markup: ChatReplyMarkup | None = Field(default=None, alias="replyMarkup")
-    result: Literal["Full", "Partial", "NotFound"] | None = None
-    tag: list[int] | None = None
+    # required by Consultant (28.12: without "tag" every answer was rejected with 400); no tags = an empty list
+    result: Literal["Full", "Partial", "NotFound"] = "Partial"
+    tag: list[int] = Field(default_factory=list)
 
 
 class SupportBotMessage(_Reaction):
@@ -180,7 +181,7 @@ class InvokeOperator(_Reaction):
 class ResolveChat(_Reaction):
     type_: Literal["ResolveChat"] = Field(default="ResolveChat", alias="$type")
     chat_id: str = Field(alias="chatId")
-    time_seconds: int | None = Field(default=None, alias="timeSeconds")
+    time_seconds: int = Field(default=0, alias="timeSeconds")  # required by Consultant
 
 
 class ChangeChatLanguage(_Reaction):

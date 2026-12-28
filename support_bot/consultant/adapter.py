@@ -49,6 +49,19 @@ def _markup(options: tuple[Option, ...]) -> ChatReplyMarkup | None:
     return ChatReplyMarkup(rows=[RowVariant(id=o.id, text=o.label[:2048]) for o in options])
 
 
+def simpler(reaction: Reaction) -> list[Reaction]:
+    """Plainer versions of an answer Consultant rejected (400): a BotMessage without the analysis fields, then the
+    text alone. The player gets the answer even if the format of buttons or tags is not what Consultant expects."""
+    if not isinstance(reaction, (BotReplyMessage, BotMessage)) or not reaction.text:
+        return []
+    out: list[Reaction] = []
+    if isinstance(reaction, BotReplyMessage):
+        out.append(BotMessage(chat_id=reaction.chat_id, text=reaction.text, reply_markup=reaction.reply_markup))
+    if reaction.reply_markup is not None:
+        out.append(BotMessage(chat_id=reaction.chat_id, text=reaction.text))
+    return out
+
+
 def to_reactions(chat_id: str, actions: list[Action], tag_map: dict[str, list[int]] | None = None) -> list[Reaction]:
     """tag_map: category key -> Consultant tag ids (from GET /projects)."""
     out: list[Reaction] = []
@@ -58,7 +71,8 @@ def to_reactions(chat_id: str, actions: list[Action], tag_map: dict[str, list[in
             if a.reply_to is not None:
                 tags = (tag_map or {}).get(a.category or "")
                 out.append(BotReplyMessage(chat_id=chat_id, reply_message_id=a.reply_to, text=text,
-                                           reply_markup=_markup(a.options), result=a.result, tag=tags or None))
+                                           reply_markup=_markup(a.options), result=a.result or "Partial",
+                                           tag=tags or []))
             else:
                 out.append(BotMessage(chat_id=chat_id, text=text, reply_markup=_markup(a.options)))
         elif isinstance(a, NoteToOperator):
@@ -66,7 +80,7 @@ def to_reactions(chat_id: str, actions: list[Action], tag_map: dict[str, list[in
         elif isinstance(a, SetLanguage):
             out.append(ChangeChatLanguage(chat_id=chat_id, language_code=a.language))
         elif isinstance(a, Resolve):
-            out.append(ResolveChat(chat_id=chat_id, time_seconds=a.close_after_seconds))
+            out.append(ResolveChat(chat_id=chat_id, time_seconds=a.close_after_seconds or 0))
         elif isinstance(a, HandOff):
             out.append(InvokeOperator(chat_id=chat_id))
     # Safety net: nothing may follow InvokeOperator (Consultant returns 403 after it).

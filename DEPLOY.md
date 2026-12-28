@@ -152,7 +152,7 @@ nginx -t && systemctl reload nginx
 
 ```bash
 docker compose logs -f live                                  # события и ответы боевого бота
-docker compose exec live python scripts/check_consultant.py  # принимает ли Консультант адрес и токен
+docker compose exec live python scripts/check_consultant.py  # принимает ли Консультант адрес, токен и формат всех ответов
 docker compose stop live                                     # выключить боевого бота, демо останется
 ```
 
@@ -164,6 +164,8 @@ docker compose stop live                                     # выключит�
 * нет ни `event ...`, ни `webhook rejected`: запросы не доходят до сервера. Проверьте привязку бота к проекту
   и не блокирует ли запросы Cloudflare (Security → Events);
 * `Consultant rejected ...: 401 / 404`: неверный токен или адрес API;
+* `Consultant rejected ...: 400`: Консультант не принял формат ответа, причина в той же строке. Бот повторяет ответ в
+  простом виде, а если не принят никакой, зовёт оператора;
 * `a live operator is in the chat, the bot steps back`: бот принял чужое сообщение в истории чата за оператора
   (например, приветствие самого проекта). Поставьте `FETCH_HISTORY=0` в `.env` и выполните `docker compose up -d`;
 * `bad webhook payload`: формат события отличается от описанного в интеграции, пришлите эту строку разработчику.
