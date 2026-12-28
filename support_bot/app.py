@@ -89,12 +89,16 @@ def build_app(dispatcher: Dispatcher, webhook_secret: str | None = None) -> Fast
             if not isinstance(payload, dict):
                 raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
             event = parse_event(payload)
-        except (ValueError, ValidationError) as exc:
+        except (ValueError, ValidationError, RecursionError) as exc:
             # 4xx would make Consultant retry and then send the client to an operator,
             # so log loudly but still accept.
             log.error("bad webhook payload: %s", exc)
             return Response(status_code=200)
-        dispatcher.submit(event)
+        try:
+            dispatcher.submit(event)
+        except Exception as exc:  # noqa: BLE001 - a 5xx only makes Consultant retry the same event and mark the bot down
+            log.exception("webhook event %s was not accepted", type(event).__name__)
+            MONITOR.error("webhook", f"{type(exc).__name__}: {exc}")
         return Response(status_code=200)  # empty body; reactions go via POST /messages
 
     @app.middleware("http")
@@ -296,6 +300,10 @@ def attach_media_reader(engine: Engine, consultant) -> None:
     if reader is None:
         log.info("screenshots are not read (no local model and no tesseract)")
         return
+    if reader is not _LOCAL:
+        from .privacy import rapid
+
+        rapid.available()  # imports OpenCV + ONNX Runtime now: on the first screenshot it would hold up the webhook
     log.info("screenshots are read locally by %s", type(reader).__name__)
     global _MEDIA_READER
     _MEDIA_READER = "local model" if reader is _LOCAL else "ocr"

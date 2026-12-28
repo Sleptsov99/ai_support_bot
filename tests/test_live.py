@@ -55,3 +55,19 @@ async def test_rejected_webhook_is_logged_without_the_secret(caplog):
     lines = [r.getMessage() for r in caplog.records if "webhook rejected" in r.getMessage()]
     assert len(lines) == 3 and "wrong secret: 12 characters" in lines[0] and "no secret" in lines[1]
     assert not any("wrong-secret" in line or "right-secret" in line for line in lines)
+
+
+async def test_webhook_never_answers_5xx():
+    import httpx
+
+    from support_bot.app import build_app
+
+    class Broken:
+        def submit(self, event):
+            raise RuntimeError("boom")
+
+    app = build_app(Broken(), "s" * 20)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://bot") as c:
+        for body in (b'{"$type": "PingActivity"}', b"", b"null", b"\xff", b"[" * 100_000):
+            assert (await c.post("/webhook/" + "s" * 20, content=body)).status_code == 200
