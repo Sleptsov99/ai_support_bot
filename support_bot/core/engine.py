@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 
 from .actions import HandOff, NoteToOperator, Option, Outcome, Resolve, Say, SetLanguage
 from .budget import EscalationBudget
-from .catalog import BY_KEY, CATEGORIES, COMPLAINT, EscalationGroup, resolve_variant
+from .catalog import BY_KEY, CATEGORIES, COMPLAINT, EscalationGroup, never_escalates, resolve_variant
 from .guard import GuardResult, amounts_not_in, check_reply, promises_handoff
 from ..monitoring import note
 from .kb import KnowledgeBase
@@ -50,6 +50,7 @@ from .llm import (
     Composed,
     ComposeRequest,
     ASKS_METHODS,
+    detect_category,
     Media,
     Task,
     Turn,
@@ -665,12 +666,22 @@ class Engine:
 
         # Which problem is this about? (ТЗ 15.2 / test review п.21: only a NEW problem named by the user starts a
         # new cycle; "yes" / "no" / a short answer to the bot's question continues the current one)
+        # Live chat 28.12: «OPERATOR» names no problem, a topic the model adds to it is its guess from the context.
+        bare_operator = bool(a.wants_operator and a.category and a.category != d.current
+                             and not (detect_category(ctx.words) or detect_category(ctx.text)))
+        known = d.current not in (None, UNKNOWN_ISSUE)
+        if bare_operator and (never_escalates(a.category) or known and a.signal != "new_request"):
+            ctx.analysis = a = replace(a, category=None)  # stay with the problem (and its counter)
+            bare_operator = False
         new_topic = a.category and a.category != d.current and (
             d.current in (None, UNKNOWN_ISSUE) or a.signal == "new_request" or a.category in d.issues
             or a.confirmation is None
             and a.signal not in ("progress", "not_helped", "repeat", "dissatisfied", "not_understood"))
         if new_topic:
-            d.switch_issue(a.category)
+            before = d.issue
+            issue = d.switch_issue(a.category)
+            if bare_operator and known and not never_escalates(before.key):
+                issue.failures = max(issue.failures, before.failures)
         elif d.current is None:
             d.switch_issue(UNKNOWN_ISSUE)
         issue = d.issue
@@ -1067,6 +1078,9 @@ class Engine:
             # п.2: "الو", "?", "operator", screenshots are not a refusal. Retest 18.12 п.2 (ТЗ п.13, 14.3): up to 5
             # questions about the time, each different from the previous one, then L1.
             if a.wants_operator:
+                if d.issue.failures >= self._attempt_limit(d, d.issue):  # with the requests before the topic was known
+                    await self._escalate(ctx, reason=f"{d.issue.failures} unsuccessful attempts on '{d.issue.key}'")
+                    return
                 d.issue.failures += 1
             p.unanswered += 1
             if p.unanswered >= self.cfg.max_unanswered_wait:
