@@ -109,6 +109,7 @@ class Dialogue:
     operator_joined: bool = False  # a live operator wrote in this chat: the bot stays silent
     closed: bool = False
     escalation_reason: str | None = None
+    language_info: dict = field(default_factory=dict)  # for the turn log: what the platform / model / alphabet said
     last_signal: str | None = None  # for logs / the demo panel
     account_number: str | None = None  # the user sent their account / ID number
     unknown_prompts: int = 0  # times the bot asked "what is your question?" without a topic (button ladder)

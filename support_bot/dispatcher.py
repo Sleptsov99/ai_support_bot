@@ -262,6 +262,7 @@ class Dispatcher:
                 "chat_id": chat,
                 "messages": len(msgs or ()),
                 "language": d.language if d else None,
+                "language_info": d.language_info if d and msgs else None,
                 "country": d.country if d else None,
                 "topic": d.issue.category if d and d.current else None,
                 "signal": d.last_signal if d else None,

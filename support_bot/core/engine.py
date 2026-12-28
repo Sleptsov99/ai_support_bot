@@ -41,7 +41,7 @@ from .catalog import BY_KEY, CATEGORIES, COMPLAINT, EscalationGroup, never_escal
 from .guard import GuardResult, amounts_not_in, check_reply, promises_handoff
 from ..monitoring import note
 from .kb import KnowledgeBase
-from .language import DEFAULT_LANGUAGE, normalize
+from .language import DEFAULT_LANGUAGE, fits_script, language_by_script, normalize, script_of
 from .llm import (
     FAILURE_SIGNALS,
     LLM,
@@ -434,7 +434,9 @@ class Engine:
                 return TurnResult(out, d)
 
         text = forced.get("question") or forced.get("label") or typed_text
-        current_lang = d.language or d.platform_language
+        script = script_of(texts) if typed_text and not variant else None
+        current_lang = language_by_script(script, d.language, d.platform_language, _geo_language(d)) \
+            or d.language or d.platform_language
         pivot = bool(text) and (self.policy.translate_everything or self.policy.mode(current_lang) == "pivot")
         model_text, detected = text, None
         if pivot:
@@ -463,7 +465,7 @@ class Engine:
         analysis = await self._analyze(AnalyzeRequest(
             text=model_text, media=media, history=tuple(d.history[-self.cfg.history_limit:]),
             current_category=d.issue.category if d.current else None, awaiting=d.awaiting,
-            current_language=d.language, now_local=self._now_local(d), previous_contact=d.previous_contact,
+            current_language=current_lang, now_local=self._now_local(d), previous_contact=d.previous_contact,
             asked_detail=(d.payment.details_asked[-1] if d.awaiting == "payment_details" and d.payment
                           and d.payment.details_asked else None),
             geo_methods=tuple(self._geo_methods(d)), timezone_known=self._tz(d) is not None,
@@ -498,7 +500,9 @@ class Engine:
                    media_read=bool(media) and self.media_reader is not None, ask_topic=ask_topic,
                    play=play, play_forced=bool(forced.get("play")), words=user_words)
         self._remember_receipt(d, tuple(seen), media, duplicate)
-        self._update_language(ctx, from_text=bool(typed_text) and not variant)
+        # an explicit "speak English" in Arabic letters is a request: the alphabet does not matter there
+        self._update_language(ctx, from_text=bool(typed_text) and not variant, script=script,
+                              asked=play == "language")
         if d.persona is None:
             d.persona = self.personas.assign(d.country)
         d.history.append(Turn("user", model_text or ("[file]" if media else "")))
@@ -2053,15 +2057,32 @@ class Engine:
             if m.conversation_id:
                 d.conversation_id = m.conversation_id
 
-    def _update_language(self, ctx: _Ctx, from_text: bool) -> None:
-        """ТЗ 8: language of the last message, but "ok" / "sir" / "40 min" must not flip it."""
+    def _update_language(self, ctx: _Ctx, from_text: bool, script: str | None = None, asked: bool = False) -> None:
+        """ТЗ 8: language of the last message, but "ok" / "sir" / "40 min" must not flip it.
+
+        Live chat 28.12: «الايداع مجاش» was answered in English. The alphabet of the message is stronger than the
+        model's answer: the model only chooses between the languages of that alphabet (ru / ky, ar / fa).
+        """
         d, a = ctx.d, ctx.analysis
+        before = d.language
         detected = normalize(a.language) if from_text else None
-        if detected and (a.language_confident or (d.language is None and d.platform_language is None)):
+        if not asked and script is None:
+            detected = None  # only digits, brand names, "ok": nothing to learn the language from
+        by_script = None if asked else language_by_script(
+            script, detected if a.language_confident or not fits_script(d.language, script) else None, d.language,
+            detected, d.platform_language, _geo_language(d))
+        if by_script:
+            lang = by_script
+        elif detected and (a.language_confident or (d.language is None and d.platform_language is None)):
             lang = detected
         else:
             lang = d.language or d.platform_language or detected or DEFAULT_LANGUAGE
         d.language = lang
+        d.language_info = {"platform": d.platform_language, "model": normalize(a.language),
+                           "model_confident": bool(a.language_confident), "script": script, "before": before}
+        if from_text and by_script and normalize(a.language) != by_script:
+            log.warning("chat %s: the model says language %s (confident: %s), the text is in %s letters: %s", d.chat_id,
+                        a.language, a.language_confident, script, by_script)
         # Tell Consultant once per change (it then keeps the chat in this language for operators too).
         if lang != d.platform_language and lang != d.chat_language_set:
             ctx.out.add(SetLanguage(lang))
@@ -2334,6 +2355,10 @@ def _method_key(name: str) -> str:
         if any(m in n for m in marks):
             return key
     return ""
+
+
+def _geo_language(d: Dialogue) -> str | None:
+    return playbook.COUNTRY_LANGUAGE.get((d.country or "").upper())
 
 
 def _time_in_words(words: str) -> bool:
