@@ -1,0 +1,46 @@
+{
+  "ru": {
+    "text": "Добро пожаловать в AvaBet! 👋 С радостью отвечу на ваши вопросы 😊\nВыберите раздел ниже или напишите свой вопрос.",
+    "labels": {"deposit": "Пополнение", "withdrawal": "Вывод средств", "registration": "Регистрация", "bonuses": "Бонусы", "account": "Аккаунт", "sport": "Спорт", "app": "Приложение", "rules": "Правила", "contacts": "Контакты", "partnership": "Партнёрство", "casino": "Казино и игры", "kyc": "Верификация и KYC"}
+  },
+  "ar": {
+    "text": "أهلاً بك في AvaBet! 👋 يسعدني مساعدتك والإجابة عن أي أسئلة 😊\nاختر قسماً من الأسفل أو اكتب سؤالك.",
+    "labels": {"deposit": "الإيداع", "withdrawal": "السحب", "registration": "التسجيل", "bonuses": "المكافآت", "account": "الحساب", "sport": "الرياضة", "app": "التطبيق", "rules": "القواعد", "contacts": "جهات الاتصال", "partnership": "الشراكة", "casino": "الكازينو والألعاب", "kyc": "التحقق من الهوية"}
+  },
+  "fr": {
+    "text": "Bienvenue sur AvaBet ! 👋 Je serai ravi de répondre à toutes vos questions 😊\nChoisissez une rubrique ci-dessous ou écrivez votre question.",
+    "labels": {"deposit": "Dépôt", "withdrawal": "Retrait", "registration": "Inscription", "bonuses": "Bonus", "account": "Compte", "sport": "Sport", "app": "Application", "rules": "Règles", "contacts": "Contacts", "partnership": "Partenariat", "casino": "Casino et jeux", "kyc": "Vérification et KYC"}
+  },
+  "es": {
+    "text": "¡Te damos la bienvenida a AvaBet! 👋 Será un placer ayudarte con cualquier pregunta 😊\nElige una categoría abajo o escribe tu pregunta.",
+    "labels": {"deposit": "Depósito", "withdrawal": "Retiro", "registration": "Registro", "bonuses": "Bonos", "account": "Cuenta", "sport": "Deportes", "app": "Aplicación", "rules": "Reglas", "contacts": "Contactos", "partnership": "Colaboración", "casino": "Casino y juegos", "kyc": "Verificación y KYC"}
+  },
+  "tr": {
+    "text": "AvaBet'e hoş geldiniz! 👋 Tüm sorularınızda size yardımcı olmaktan mutluluk duyarım 😊\nAşağıdan bir kategori seçin veya sorunuzu yazın.",
+    "labels": {"deposit": "Para yatırma", "withdrawal": "Para çekme", "registration": "Kayıt", "bonuses": "Bonuslar", "account": "Hesap", "sport": "Spor", "app": "Uygulama", "rules": "Kurallar", "contacts": "İletişim", "partnership": "Ortaklık", "casino": "Casino ve oyunlar", "kyc": "Doğrulama ve KYC"}
+  },
+  "az": {
+    "text": "AvaBet-ə xoş gəlmisiniz! 👋 Bütün suallarınızda sizə kömək etməyə şad olaram 😊\nAşağıdan bölmə seçin və ya sualınızı yazın.",
+    "labels": {"deposit": "Depozit", "withdrawal": "Pul çıxarışı", "registration": "Qeydiyyat", "bonuses": "Bonuslar", "account": "Hesab", "sport": "İdman", "app": "Tətbiq", "rules": "Qaydalar", "contacts": "Əlaqə", "partnership": "Tərəfdaşlıq", "casino": "Kazino və oyunlar", "kyc": "Təsdiqləmə və KYC"}
+  },
+  "ky": {
+    "text": "AvaBet'ке кош келиңиз! 👋 Бардык суроолоруңузга жардам берүүгө кубанычтамын 😊\nТөмөндөн бөлүмдү тандаңыз же сурооңузду жазыңыз.",
+    "labels": {"deposit": "Толуктоо", "withdrawal": "Акча чыгаруу", "registration": "Каттоо", "bonuses": "Бонустар", "account": "Аккаунт", "sport": "Спорт", "app": "Тиркеме", "rules": "Эрежелер", "contacts": "Байланыш", "partnership": "Өнөктөштүк", "casino": "Казино жана оюндар", "kyc": "Верификация, KYC"}
+  },
+  "sw": {
+    "text": "Karibu AvaBet! 👋 Nitafurahi kukusaidia kwa swali lolote 😊\nTafadhali chagua kipengele hapa chini au andika swali lako.",
+    "labels": {"deposit": "Kuweka pesa", "withdrawal": "Kutoa pesa", "registration": "Usajili", "bonuses": "Bonasi", "account": "Akaunti", "sport": "Michezo", "app": "Programu", "rules": "Sheria", "contacts": "Mawasiliano", "partnership": "Ushirikiano", "casino": "Kasino na michezo", "kyc": "Uthibitisho na KYC"}
+  },
+  "am": {
+    "text": "ወደ AvaBet እንኳን ደህና መጡ! 👋 በማንኛውም ጥያቄ ልረዳዎት ደስተኛ ነኝ 😊\nእባክዎ ከታች ምድብ ይምረጡ ወይም ጥያቄዎን ይጻፉ።",
+    "labels": {"deposit": "ገንዘብ ማስገባት", "withdrawal": "ገንዘብ ማውጣት", "registration": "ምዝገባ", "bonuses": "ቦነስ", "account": "መለያ", "sport": "ስፖርት", "app": "መተግበሪያ", "rules": "ደንቦች", "contacts": "አድራሻ", "partnership": "አጋርነት", "casino": "ካዚኖ እና ጨዋታዎች", "kyc": "ማረጋገጫ እና KYC"}
+  },
+  "af": {
+    "text": "Welkom by AvaBet! 👋 Ek help graag met enige vrae 😊\nKies asseblief 'n kategorie hieronder of tik jou vraag.",
+    "labels": {"deposit": "Deposito", "withdrawal": "Onttrekking", "registration": "Registrasie", "bonuses": "Bonusse", "account": "Rekening", "sport": "Sport", "app": "Toep", "rules": "Reëls", "contacts": "Kontakte", "partnership": "Vennootskap", "casino": "Casino en speletjies", "kyc": "Verifikasie en KYC"}
+  },
+  "zu": {
+    "text": "Siyakwamukela ku-AvaBet! 👋 Ngingajabula ukukusiza nganoma yimiphi imibuzo 😊\nSicela ukhethe isigaba ngezansi noma ubhale umbuzo wakho.",
+    "labels": {"deposit": "Ukufaka imali", "withdrawal": "Ukukhipha imali", "registration": "Ukubhalisa", "bonuses": "Amabhonasi", "account": "I-akhawunti", "sport": "Ezemidlalo", "app": "Uhlelo lokusebenza", "rules": "Imithetho", "contacts": "Oxhumana nabo", "partnership": "Ubambiswano", "casino": "Ikhasino nemidlalo", "kyc": "Ukuqinisekisa, KYC"}
+  }
+}

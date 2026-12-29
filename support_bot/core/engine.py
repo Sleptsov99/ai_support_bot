@@ -26,6 +26,7 @@ What the code decides (never the model):
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import datetime as dt
 import json
@@ -37,11 +38,11 @@ from zoneinfo import ZoneInfo
 
 from .actions import HandOff, NoteToOperator, Option, Outcome, Resolve, Say, SetLanguage
 from .budget import EscalationBudget
-from .catalog import BY_KEY, CATEGORIES, COMPLAINT, EscalationGroup, resolve_variant
+from .catalog import BY_KEY, CATEGORIES, COMPLAINT, EscalationGroup, never_escalates, resolve_variant
 from .guard import GuardResult, amounts_not_in, check_reply, promises_handoff
 from ..monitoring import note
 from .kb import KnowledgeBase
-from .language import DEFAULT_LANGUAGE, normalize
+from .language import DEFAULT_LANGUAGE, fits_script, language_by_script, normalize, script_of
 from .llm import (
     FAILURE_SIGNALS,
     LLM,
@@ -50,6 +51,7 @@ from .llm import (
     Composed,
     ComposeRequest,
     ASKS_METHODS,
+    detect_category,
     Media,
     Task,
     Turn,
@@ -182,6 +184,9 @@ CYRILLIC_LANGUAGES = {"ru", "ky", "uk", "kk", "be", "bg", "sr", "mk", "tg", "mn"
 _MARKDOWN = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", re.S)
 _SENTENCE_END = re.compile(r"(?<=[.!…。])\s+|\n+")
 DATA = Path(__file__).resolve().parents[1] / "data"
+# The greeting and the 12 category buttons in the languages of ТЗ 8.1 (labels up to 20 characters, Consultant's limit)
+GREETINGS: dict[str, dict] = json.loads((DATA / "greetings.json").read_text(encoding="utf-8"))
+GREETING_TIMEOUT = 4.0  # seconds for the model to name the language of the first message
 
 
 def _mixed_with_russian(text: str) -> bool:
@@ -352,15 +357,59 @@ class Engine:
             except Exception as exc:  # noqa: BLE001 - the bot must answer even if Redis is down at start
                 log.error("warm-up %s failed: %s", getattr(fn, "__qualname__", fn), exc)
 
-    async def start_dialogue(self, chat_id: str, conversation_id: str | None = None) -> Outcome:
+    async def start_dialogue(self, chat_id: str, conversation_id: str | None = None,
+                             first: list[IncomingMessage] | None = None) -> Outcome:
+        """``first``: what the player wrote before the bot joined the chat. Live chat 29.12: «Привет» got the English
+        greeting and buttons; now they are in the language of that message (nothing written yet: English, ТЗ 6)."""
         await self.ready()
         d = Dialogue(chat_id=chat_id, conversation_id=conversation_id)
         if self.memory:
             d.previous_contact = self.memory.recall(chat_id)
-        d.remember_sent(GREETING)
+        language = DEFAULT_LANGUAGE
+        if first:
+            self._update_user_data(d, first)
+            written = await self._first_language(d, first)
+            d.language = written  # a click right after the greeting stays in this language
+            language = written or d.platform_language or DEFAULT_LANGUAGE
+        text, options = await self._greeting(language)
+        d.remember_sent(text)
         await self.store.save(d)
+        return Outcome().add(Say(text, options))
+
+    async def _first_language(self, d: Dialogue, first: list[IncomingMessage]) -> str | None:
+        """The language the player writes in, None if the message does not show it ("ok", a file)."""
+        texts = [m.text.strip() for m in first if m.text and m.text.strip() and not m.variant_id]
+        script = script_of(texts)
+        if script is None:
+            return None
+        known = language_by_script(script, d.platform_language, _geo_language(d))
+        if known and (script != "cyrillic" or known == "ru" and (d.country or "").upper() not in ("KG", "KZ")):
+            return known
+        # Latin letters, or Cyrillic that can also be Kyrgyz: a short request to the translator
+        try:
+            _, found = await asyncio.wait_for(
+                self.translator.to_pivot("\n".join(texts), self.policy.pivot, d.platform_language), GREETING_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 - the greeting must not depend on the model
+            log.warning("chat %s: language of the first message not detected: %r", d.chat_id, exc)
+            found = None
+        return language_by_script(script, found, known) if known else normalize(found)
+
+    async def _greeting(self, language: str) -> tuple[str, tuple[Option, ...]]:
         options = tuple(Option(c.variant_id, c.label) for c in CATEGORIES)
-        return Outcome().add(Say(GREETING, options))
+        if language == DEFAULT_LANGUAGE:
+            return GREETING, options
+        ready = GREETINGS.get(language)
+        if ready:
+            return ready["text"], tuple(Option(c.variant_id, ready["labels"][c.key]) for c in CATEGORIES)
+        try:  # a language without a prepared text
+            out = await asyncio.wait_for(self.llm.localize([GREETING, *(o.label for o in options)], language),
+                                         GREETING_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("greeting not translated to %s: %r", language, exc)
+            return GREETING, options
+        if len(out) != len(options) + 1 or any(not x or BROKEN_CHAR in x for x in out):
+            return GREETING, options
+        return out[0], tuple(Option(o.id, x) for o, x in zip(options, out[1:]))
 
     async def end_dialogue(self, chat_id: str, reason: str | None = None) -> None:
         await self.ready()
@@ -433,7 +482,9 @@ class Engine:
                 return TurnResult(out, d)
 
         text = forced.get("question") or forced.get("label") or typed_text
-        current_lang = d.language or d.platform_language
+        script = script_of(texts) if typed_text and not variant else None
+        current_lang = language_by_script(script, d.language, d.platform_language, _geo_language(d)) \
+            or d.language or d.platform_language
         pivot = bool(text) and (self.policy.translate_everything or self.policy.mode(current_lang) == "pivot")
         model_text, detected = text, None
         if pivot:
@@ -462,7 +513,7 @@ class Engine:
         analysis = await self._analyze(AnalyzeRequest(
             text=model_text, media=media, history=tuple(d.history[-self.cfg.history_limit:]),
             current_category=d.issue.category if d.current else None, awaiting=d.awaiting,
-            current_language=d.language, now_local=self._now_local(d), previous_contact=d.previous_contact,
+            current_language=current_lang, now_local=self._now_local(d), previous_contact=d.previous_contact,
             asked_detail=(d.payment.details_asked[-1] if d.awaiting == "payment_details" and d.payment
                           and d.payment.details_asked else None),
             geo_methods=tuple(self._geo_methods(d)), timezone_known=self._tz(d) is not None,
@@ -497,7 +548,9 @@ class Engine:
                    media_read=bool(media) and self.media_reader is not None, ask_topic=ask_topic,
                    play=play, play_forced=bool(forced.get("play")), words=user_words)
         self._remember_receipt(d, tuple(seen), media, duplicate)
-        self._update_language(ctx, from_text=bool(typed_text) and not variant)
+        # an explicit "speak English" in Arabic letters is a request: the alphabet does not matter there
+        self._update_language(ctx, from_text=bool(typed_text) and not variant, script=script,
+                              asked=play == "language")
         if d.persona is None:
             d.persona = self.personas.assign(d.country)
         d.history.append(Turn("user", model_text or ("[file]" if media else "")))
@@ -665,12 +718,22 @@ class Engine:
 
         # Which problem is this about? (ТЗ 15.2 / test review п.21: only a NEW problem named by the user starts a
         # new cycle; "yes" / "no" / a short answer to the bot's question continues the current one)
+        # Live chat 28.12: «OPERATOR» names no problem, a topic the model adds to it is its guess from the context.
+        bare_operator = bool(a.wants_operator and a.category and a.category != d.current
+                             and not (detect_category(ctx.words) or detect_category(ctx.text)))
+        known = d.current not in (None, UNKNOWN_ISSUE)
+        if bare_operator and (never_escalates(a.category) or known and a.signal != "new_request"):
+            ctx.analysis = a = replace(a, category=None)  # stay with the problem (and its counter)
+            bare_operator = False
         new_topic = a.category and a.category != d.current and (
             d.current in (None, UNKNOWN_ISSUE) or a.signal == "new_request" or a.category in d.issues
             or a.confirmation is None
             and a.signal not in ("progress", "not_helped", "repeat", "dissatisfied", "not_understood"))
         if new_topic:
-            d.switch_issue(a.category)
+            before = d.issue
+            issue = d.switch_issue(a.category)
+            if bare_operator and known and not never_escalates(before.key):
+                issue.failures = max(issue.failures, before.failures)
         elif d.current is None:
             d.switch_issue(UNKNOWN_ISSUE)
         issue = d.issue
@@ -1067,6 +1130,9 @@ class Engine:
             # п.2: "الو", "?", "operator", screenshots are not a refusal. Retest 18.12 п.2 (ТЗ п.13, 14.3): up to 5
             # questions about the time, each different from the previous one, then L1.
             if a.wants_operator:
+                if d.issue.failures >= self._attempt_limit(d, d.issue):  # with the requests before the topic was known
+                    await self._escalate(ctx, reason=f"{d.issue.failures} unsuccessful attempts on '{d.issue.key}'")
+                    return
                 d.issue.failures += 1
             p.unanswered += 1
             if p.unanswered >= self.cfg.max_unanswered_wait:
@@ -2039,15 +2105,32 @@ class Engine:
             if m.conversation_id:
                 d.conversation_id = m.conversation_id
 
-    def _update_language(self, ctx: _Ctx, from_text: bool) -> None:
-        """ТЗ 8: language of the last message, but "ok" / "sir" / "40 min" must not flip it."""
+    def _update_language(self, ctx: _Ctx, from_text: bool, script: str | None = None, asked: bool = False) -> None:
+        """ТЗ 8: language of the last message, but "ok" / "sir" / "40 min" must not flip it.
+
+        Live chat 28.12: «الايداع مجاش» was answered in English. The alphabet of the message is stronger than the
+        model's answer: the model only chooses between the languages of that alphabet (ru / ky, ar / fa).
+        """
         d, a = ctx.d, ctx.analysis
+        before = d.language
         detected = normalize(a.language) if from_text else None
-        if detected and (a.language_confident or (d.language is None and d.platform_language is None)):
+        if not asked and script is None:
+            detected = None  # only digits, brand names, "ok": nothing to learn the language from
+        by_script = None if asked else language_by_script(
+            script, detected if a.language_confident or not fits_script(d.language, script) else None, d.language,
+            detected, d.platform_language, _geo_language(d))
+        if by_script:
+            lang = by_script
+        elif detected and (a.language_confident or (d.language is None and d.platform_language is None)):
             lang = detected
         else:
             lang = d.language or d.platform_language or detected or DEFAULT_LANGUAGE
         d.language = lang
+        d.language_info = {"platform": d.platform_language, "model": normalize(a.language),
+                           "model_confident": bool(a.language_confident), "script": script, "before": before}
+        if from_text and by_script and normalize(a.language) != by_script:
+            log.warning("chat %s: the model says language %s (confident: %s), the text is in %s letters: %s", d.chat_id,
+                        a.language, a.language_confident, script, by_script)
         # Tell Consultant once per change (it then keeps the chat in this language for operators too).
         if lang != d.platform_language and lang != d.chat_language_set:
             ctx.out.add(SetLanguage(lang))
@@ -2320,6 +2403,10 @@ def _method_key(name: str) -> str:
         if any(m in n for m in marks):
             return key
     return ""
+
+
+def _geo_language(d: Dialogue) -> str | None:
+    return playbook.COUNTRY_LANGUAGE.get((d.country or "").upper())
 
 
 def _time_in_words(words: str) -> bool:

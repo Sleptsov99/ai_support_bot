@@ -3,7 +3,7 @@ presidio-analyzer>=2.2,<3
 spacy>=3.8,<3.9
 natasha>=1.6
 onnxruntime>=1.17
-tokenizers>=0.15
+tokenizers>=0.15,<1   # 1.0 removed Tokenizer.encode / enable_truncation: the Arabic model was silently off
 numpy>=1.26
 en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 fr_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/fr_core_news_sm-3.8.0/fr_core_news_sm-3.8.0-py3-none-any.whl

@@ -296,6 +296,8 @@ dialogue language = {req.current_language or 'unknown'}; user's local time now =
 
 Fields:
 - language: ISO 639-1 code of the last turn (Arabic in Latin letters / Franco-Arabic -> 'ar'). \
+Only the player's own words count: the bot's greeting is always in English, and service lines such as "Return the \
+json object now" or "[attached ...]" are not the player's. \
 language_confident: false if the turn is too short or neutral to tell ("ok", "sir", "40 min", a number).
 - category: one of [{cats}] or null. Keep the current topic if the user continues it.
 - signal: what this turn means for the conversation:
