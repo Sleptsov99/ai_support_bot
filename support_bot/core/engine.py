@@ -26,6 +26,7 @@ What the code decides (never the model):
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import datetime as dt
 import json
@@ -183,6 +184,9 @@ CYRILLIC_LANGUAGES = {"ru", "ky", "uk", "kk", "be", "bg", "sr", "mk", "tg", "mn"
 _MARKDOWN = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", re.S)
 _SENTENCE_END = re.compile(r"(?<=[.!…。])\s+|\n+")
 DATA = Path(__file__).resolve().parents[1] / "data"
+# The greeting and the 12 category buttons in the languages of ТЗ 8.1 (labels up to 20 characters, Consultant's limit)
+GREETINGS: dict[str, dict] = json.loads((DATA / "greetings.json").read_text(encoding="utf-8"))
+GREETING_TIMEOUT = 4.0  # seconds for the model to name the language of the first message
 
 
 def _mixed_with_russian(text: str) -> bool:
@@ -353,15 +357,59 @@ class Engine:
             except Exception as exc:  # noqa: BLE001 - the bot must answer even if Redis is down at start
                 log.error("warm-up %s failed: %s", getattr(fn, "__qualname__", fn), exc)
 
-    async def start_dialogue(self, chat_id: str, conversation_id: str | None = None) -> Outcome:
+    async def start_dialogue(self, chat_id: str, conversation_id: str | None = None,
+                             first: list[IncomingMessage] | None = None) -> Outcome:
+        """``first``: what the player wrote before the bot joined the chat. Live chat 29.12: «Привет» got the English
+        greeting and buttons; now they are in the language of that message (nothing written yet: English, ТЗ 6)."""
         await self.ready()
         d = Dialogue(chat_id=chat_id, conversation_id=conversation_id)
         if self.memory:
             d.previous_contact = self.memory.recall(chat_id)
-        d.remember_sent(GREETING)
+        language = DEFAULT_LANGUAGE
+        if first:
+            self._update_user_data(d, first)
+            written = await self._first_language(d, first)
+            d.language = written  # a click right after the greeting stays in this language
+            language = written or d.platform_language or DEFAULT_LANGUAGE
+        text, options = await self._greeting(language)
+        d.remember_sent(text)
         await self.store.save(d)
+        return Outcome().add(Say(text, options))
+
+    async def _first_language(self, d: Dialogue, first: list[IncomingMessage]) -> str | None:
+        """The language the player writes in, None if the message does not show it ("ok", a file)."""
+        texts = [m.text.strip() for m in first if m.text and m.text.strip() and not m.variant_id]
+        script = script_of(texts)
+        if script is None:
+            return None
+        known = language_by_script(script, d.platform_language, _geo_language(d))
+        if known and (script != "cyrillic" or known == "ru" and (d.country or "").upper() not in ("KG", "KZ")):
+            return known
+        # Latin letters, or Cyrillic that can also be Kyrgyz: a short request to the translator
+        try:
+            _, found = await asyncio.wait_for(
+                self.translator.to_pivot("\n".join(texts), self.policy.pivot, d.platform_language), GREETING_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 - the greeting must not depend on the model
+            log.warning("chat %s: language of the first message not detected: %r", d.chat_id, exc)
+            found = None
+        return language_by_script(script, found, known) if known else normalize(found)
+
+    async def _greeting(self, language: str) -> tuple[str, tuple[Option, ...]]:
         options = tuple(Option(c.variant_id, c.label) for c in CATEGORIES)
-        return Outcome().add(Say(GREETING, options))
+        if language == DEFAULT_LANGUAGE:
+            return GREETING, options
+        ready = GREETINGS.get(language)
+        if ready:
+            return ready["text"], tuple(Option(c.variant_id, ready["labels"][c.key]) for c in CATEGORIES)
+        try:  # a language without a prepared text
+            out = await asyncio.wait_for(self.llm.localize([GREETING, *(o.label for o in options)], language),
+                                         GREETING_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("greeting not translated to %s: %r", language, exc)
+            return GREETING, options
+        if len(out) != len(options) + 1 or any(not x or BROKEN_CHAR in x for x in out):
+            return GREETING, options
+        return out[0], tuple(Option(o.id, x) for o, x in zip(options, out[1:]))
 
     async def end_dialogue(self, chat_id: str, reason: str | None = None) -> None:
         await self.ready()

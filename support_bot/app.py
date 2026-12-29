@@ -12,6 +12,7 @@ Environment:
                         (Consultant has no webhook authentication yet)
   DEBOUNCE_SECONDS      glue consecutive client messages, default 2.0
   FRAGMENT_DEBOUNCE_SECONDS  longer wait after a short fragment ("sir"), default 5.0
+  GREETING_WAIT_SECONDS how long SetChat waits for the first message, so that the greeting is in its language; 1.0
   FETCH_HISTORY         read the chat history from Consultant every turn, default 1
   KB_PATH               knowledge base: .md document (preferred) or .json, default data/kb.md (from the Q&A sheet)
 
@@ -341,6 +342,7 @@ def create_app() -> FastAPI:
         debounce_seconds=float(os.environ.get("DEBOUNCE_SECONDS", "2.0")),
         fragment_debounce_seconds=float(os.environ.get("FRAGMENT_DEBOUNCE_SECONDS", "5.0")),
         fetch_history=_env_bool("FETCH_HISTORY", True),
+        greeting_wait=float(os.environ.get("GREETING_WAIT_SECONDS", "1.0")),
     )
     if _REDACTOR is not None:
         engine.restore = _REDACTOR.restore

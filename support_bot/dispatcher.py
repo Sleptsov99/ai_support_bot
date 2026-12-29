@@ -65,6 +65,7 @@ class Dispatcher:
         debounce_seconds: float = 0.0,
         fragment_debounce_seconds: float | None = None,
         fetch_history: bool = False,
+        greeting_wait: float = 0.0,
         tag_map: dict[str, list[int]] | None = None,
     ):
         self.engine = engine
@@ -72,6 +73,7 @@ class Dispatcher:
         self.debounce = debounce_seconds
         self.fragment_debounce = debounce_seconds if fragment_debounce_seconds is None else fragment_debounce_seconds
         self.fetch_history = fetch_history
+        self.greeting_wait = greeting_wait
         self.tag_map = tag_map or {}
         self._pinged = False
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -149,7 +151,13 @@ class Dispatcher:
 
     async def _set_chat(self, ev: SetChat) -> None:
         stats, started = begin_turn(), time.monotonic()
-        outcome = await self.engine.start_dialogue(ev.chat_id, ev.conversation_id)
+        # Consultant adds the bot after the player's first message and sends that message right after SetChat (13 ms,
+        # log of 28.12): a short wait gives the greeting its language
+        until = started + self.greeting_wait
+        while not self._pending.get(ev.chat_id) and time.monotonic() < until:
+            await asyncio.sleep(0.02)
+        outcome = await self.engine.start_dialogue(ev.chat_id, ev.conversation_id,
+                                                   list(self._pending.get(ev.chat_id, ())))
         await self._send(ev.chat_id, outcome)
         await self._record("start", ev.chat_id, outcome, stats, started)
 
