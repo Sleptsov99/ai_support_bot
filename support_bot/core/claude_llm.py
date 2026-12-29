@@ -74,6 +74,8 @@ ANALYSIS_SCHEMA: dict[str, Any] = {
         "chasing_losses": {"type": "boolean"},
         "account_closing": {"type": "boolean"},
         "asks_methods": {"type": "boolean"},
+        "program": {"type": ["string", "null"], "enum": ["affiliate", "agent", None]},
+        "asks_program_rewards": {"type": "boolean"},
         "user_local_time": _nullable("string"),
         "zone_disputed": {"type": "boolean"},
         "greeting": {"type": "boolean"},

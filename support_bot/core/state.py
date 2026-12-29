@@ -120,6 +120,9 @@ class Dialogue:
     last_receipt: dict | None = None  # the receipt the server read last (kind, masked fields), for the payment case
     last_play: str | None = None  # retest 2.12: the fixed answer of the last turn (withdrawal conditions, bonus)
 
+    program: str | None = None  # 29.12 п.5: "affiliate" / "agent", the programme the dialogue was last about
+    program_question: str | None = None  # "rewards" / "general": what to answer after "which program?"
+
     @property
     def active(self) -> bool:
         return not (self.handed_off or self.closed or self.operator_joined)

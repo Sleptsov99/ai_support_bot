@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from support_bot.core.catalog import BY_KEY, CATEGORIES  # noqa: E402
 from support_bot.core.kb import KBEntry, render_markdown  # noqa: E402
+from support_bot.core.reply_format import telegram_first, telegram_links  # noqa: E402
 
 COLUMNS = {
     "button": ("кнопка", "button", "блок"),
@@ -222,13 +223,106 @@ CONTACTS_DIRECTORY = """## Справочник контактов поддер�
 note: единственный источник контактов для ответов. Общая поддержка: по языку игрока. Другие адреса из старых ответов не давать, кроме контактов партнерской программы в разделе Partnership.
 Общая поддержка (арабский язык): <support-ar@ava.bet>
 Общая поддержка (остальные языки): <support-en@ava.bet>
-Платежи (депозит, вывод): <payment-support@ava.bet> или Telegram <@AVAPayment_bot>
+Платежи (депозит, вывод): Telegram https://t.me/AVAPayment_bot или <payment-support@ava.bet>
 Закрытие аккаунта, самоисключение: <block@ava.bet>
 Документы, запрос документов службой безопасности: <security@ava.bet>
-Стать агентом: Telegram <@payment_assistment_avabet_bot>
-Сотрудничество и партнерская программа: <info@ava.bet>
+Стать агентом (агентская программа): Telegram https://t.me/payment_assistment_avabet_bot
+Партнерская программа (affiliate): Telegram https://t.me/Layla_Affilate_AVA
+Предложения о сотрудничестве: <info@ava.bet>
 
 """
+
+
+# Edits of 29.12: the partner / agent programmes (п.5), Telegram links first (п.2), a line per menu path (п.4)
+AFFILIATE_ANSWER = ("О партнерской программе вам расскажет наш менеджер. Напишите ему в Telegram: "
+                    "https://t.me/Layla_Affilate_AVA")
+AGENT_ANSWER = "Чтобы стать агентом, оставьте заявку через этот бот: https://t.me/payment_assistment_avabet_bot"
+EDITS_2912: list[tuple[str, str]] = [
+    ("Пиши в Телеграм нашему менеджеру <@payment_assistment_avabet_bot>.", AGENT_ANSWER),
+    ("Пиши в Телеграм нашему менеджеру <@Affiliate_support_AVA>.", AFFILIATE_ANSWER),
+    ("1. Раздел Партнёрство на сайте\n2. Заполните форму заявки\n3. Ждите обратной связи\n"
+     "Или напишите на партнёрский email в разделе Партнёрство.", AFFILIATE_ANSWER),
+    ("Позволяет привлекать игроков и получать комиссию. Условия и ставки — в Партнёрство → Агентская программа.",
+     "note: другие детали агентской программы не давать, только заявка\n" + AGENT_ANSWER
+     + "\n\n## Как начисляются награды, комиссия и выплаты партнерам? {#partnership-6b}\n"
+     "note: контакт той программы, о которой шла речь; если непонятно, система спрашивает с двумя кнопками\n"
+     "Партнерская программа: размер наград и условия выплат назовет менеджер партнерской программы в Telegram: "
+     "https://t.me/Layla_Affilate_AVA\n"
+     "Агентская программа: можно оставить заявку через этот бот: https://t.me/payment_assistment_avabet_bot"),
+    ("Если вас интересует участие в партнёрской программе Ava.bet, напишите на электронную почту "
+     "<📩support@avabet.partners>.\n\nВ письме укажите, что вас интересует сотрудничество, и кратко опишите ваш опыт, "
+     "формат трафика или предложения по партнёрству. Специалисты партнёрского отдела свяжутся с вами и предоставят всю "
+     "необходимую информацию.", AFFILIATE_ANSWER),
+    ("Если хотите работать с нами или быть нашим агентом пишите в 💬Telegram: <@payment_assistment_avabet_bot>",
+     "Если хотите стать агентом, оставьте заявку через этот бот: https://t.me/payment_assistment_avabet_bot\n"
+     "О партнерской программе расскажет менеджер в Telegram: https://t.me/Layla_Affilate_AVA"),
+    ("пишите 📩 <payment-support@ava.bet> или нам в 💬 Telegram: <@AVAPayment_bot>",
+     "пишите нам в 💬 Telegram: https://t.me/AVAPayment_bot или на 📩 <payment-support@ava.bet>"),
+    ("пишите 📩 <payment-support@ava.bet> или нам в 💬Telegram: <@AVAPayment_bot>",
+     "пишите нам в 💬 Telegram: https://t.me/AVAPayment_bot или на 📩 <payment-support@ava.bet>"),
+    ("обратитесь на электронную почту 📩 <payment-support@ava.bet> или напишите нам в telegram <@AVAPayment_bot> с",
+     "напишите нам в Telegram https://t.me/AVAPayment_bot или на электронную почту 📩 <payment-support@ava.bet> с"),
+    ("по электронной почте 📩 <payment-support@ava.bet> или же в чат \n💬 Telegram: <@AVAPayment_bot>.",
+     "в 💬 Telegram: https://t.me/AVAPayment_bot или по электронной почте 📩 <payment-support@ava.bet>."),
+    ("по электронной почте📩 <payment-support@ava.bet> или же в чат \n💬 Telegram: <@AVAPayment_bot>.",
+     "в 💬 Telegram: https://t.me/AVAPayment_bot или по электронной почте 📩 <payment-support@ava.bet>."),
+    ("📧 Платежи: payment-support@ava.bet\n💬 @AVAPayment_bot",
+     "💬 Платежи: https://t.me/AVAPayment_bot\n📧 payment-support@ava.bet"),
+    ("📩 support-en@ava.bet\n💬 Telegram: @AVAPayment_bot (если вопрос связан с платежом)",
+     "💬 Telegram: https://t.me/AVAPayment_bot (если вопрос связан с платежом)\n📩 support-en@ava.bet"),
+    ("📩 support-en@ava.bet\n💬 Telegram: @AVAPayment_bot (по платёжным вопросам)",
+     "💬 Telegram: https://t.me/AVAPayment_bot (по платёжным вопросам)\n📩 support-en@ava.bet"),
+    ("Личный кабинет → История транзакций (десктоп/мобайл) или Меню → История (приложение). Фильтруйте",
+     "• на полной версии сайта: Личный кабинет ► История\n• на мобильной версии: Личный кабинет ► Профиль ► История "
+     "переводов\n• в приложении: Меню ► История\nФильтруйте"),
+    ("История операций: Личный кабинет → История (десктоп/мобайл) или Меню → История (приложение). Если",
+     "История операций:\n• на полной версии сайта: Личный кабинет ► История\n• на мобильной версии: Личный кабинет ► "
+     "Профиль ► История переводов\n• в приложении: Меню ► История\nЕсли"),
+    ("Если транзакция висит > 2 часов — обратитесь", "Если депозит не пришел через 24 часа — обратитесь"),
+    ("• на сайте: сохраняются в Личном кабинете ►", "• на сайте: Личный кабинет ►"),
+    ("Перейдите в Меню - Разное - Сканер купонов", "Перейдите в Меню ► Разное ► Сканер купонов"),
+    (" - Добавить счёт, и добавьте интересующую вас валюту.", " - Добавить счёт - добавить интересующую вас валюту."),
+]
+_PLACE = (r"(?:на|в) (?:полной версии сайта|мобильной версии(?: сайта)?|приложени(?:и|ях)|мобильном приложении|сайте)|"
+          r"полная версия сайта|мобильная версия|приложение|сайт на компьютере|сайт на телефоне")
+_PATH_LINE = re.compile(
+    rf"^(?P<head>.*?)(?:— )?(?P<place>(?:{_PLACE})),?(?: перейдите)?(?: в)?(?: разделе)?\s*:?\s+"
+    r"(?P<path>[^:]*(?: [-–] |►)[^:]*)$", re.I)
+_PLACE_NAMES = {"полная версия сайта": "на полной версии сайта", "мобильная версия": "на мобильной версии",
+                "приложение": "в приложении", "в приложениях": "в приложении",
+                "сайт на компьютере": "на полной версии сайта", "сайт на телефоне": "на мобильной версии"}
+
+
+def path_lines(doc: str) -> str:
+    """п.4: "**На мобильной версии**: A - B - C;" -> "• на мобильной версии: A ► B ► C" on its own line."""
+    out: list[str] = []
+    for line in doc.split("\n"):
+        m = None if re.match(r"(?:variants|note|Ключевые слова раздела):|#|•", line) \
+            else _PATH_LINE.match(line.replace("**", ""))
+        if m is None:
+            out.append(line.replace(" → ", " ► "))
+            continue
+        head = re.sub(r",? (?:перейдите|представлены)$", lambda x: "" if "перейдите" in x.group(0) else x.group(0),
+                      m.group("head").strip()).rstrip(",:— ")
+        if head:
+            out.append(head + ":")
+        place = m.group("place").lower()
+        path = re.sub(r" [-–] ", " ► ", m.group("path").strip().rstrip(";.").strip()).replace("вкладка ", "")
+        path = re.sub(r"^Личн(?:ом|ый) [Кк]абинете?", "Личный кабинет", path)
+        out.append(f"• {_PLACE_NAMES.get(place, place)}: {path}")
+    doc = "\n".join(out)
+    return re.sub(r"(\n• [^\n]+)\n\n(?=• )", r"\1\n", doc)
+
+
+def _edit(doc: str) -> str:
+    for old, new in EDITS_2912:
+        doc = doc.replace(old, new)
+    return doc
+
+
+def edits_2912(doc: str) -> str:
+    doc = path_lines(_edit(doc))
+    return telegram_first(telegram_links(_edit(doc)))  # some edits are written for the finished path lines
 
 
 def apply_corrections(doc: str) -> str:
@@ -240,7 +334,7 @@ def apply_corrections(doc: str) -> str:
         line_end = doc.find("\n## ", at)  # after the section keywords line
         if line_end >= 0:
             doc = doc[:line_end + 1] + CONTACTS_DIRECTORY + doc[line_end + 1:]
-    return doc
+    return edits_2912(doc)
 
 
 def build_document(entries: list[KBEntry], section_keywords: dict[str, str], hints: dict[str, str]) -> str:

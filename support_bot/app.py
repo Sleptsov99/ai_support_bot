@@ -205,12 +205,14 @@ def build_engine(kb: InMemoryKB, llm=None, translator=None, personas: PersonaReg
     if policy.modes and translator is None:
         log.info("no translator (fake LLM): every language is answered natively")
         policy = LanguagePolicy()
+    if os.environ.get("L1_ONLY_AUTHORIZED", "1").strip() == "0":
+        log.warning("L1_ONLY_AUTHORIZED=0 in .env is no longer used: players without a user ID never go to L1")
     memory_hours = float(os.environ.get("CONTACT_MEMORY_HOURS", "0"))
     config = EngineConfig(
         payment_silence_seconds=float(os.environ.get("PAYMENT_SILENCE_SECONDS", "0")),
         markdown=_env_bool("BOT_MARKDOWN", False),
         risk_escalates=_env_bool("RISK_ESCALATES", True),
-        l1_only_authorized=_env_bool("L1_ONLY_AUTHORIZED", True),
+        l1_only_authorized=not _env_bool("TEST_L1_GUESTS", False),
     )
     llm, translator = _private(llm, translator)
     from .storage import RedisBudget, RedisStore, RedisVault, redis_client

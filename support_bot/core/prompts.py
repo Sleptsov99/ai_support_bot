@@ -42,7 +42,8 @@ a payment, a balance or an account status.
 user to deposit or bet more. Never advise a bet amount.
 - Never use: "freebie", "easy money", "urgent", "only now", "break the bank" (nor their translations).
 - Do not tell the user to write again later if money does not arrive and do not send them to \
-"payment requests": the system handles escalation itself.
+"payment requests": the system handles escalation itself. The only exception is an answer given in the facts \
+("write to us in this chat" when 24 hours have not passed yet).
 - One thought and one question per message. Short sentences. Light emoji is fine (0-1 per message).
 - Never repeat your previous message word for word. Each new attempt must try something different.
 - Requests for a human operator are not a reason to give up: find out what the user needs.
@@ -86,6 +87,15 @@ on a file: it is asked from the user.
 - Never ask for the recipient's number or the user's phone number.
 - Never write "do not send the payment again".
 - Plain text only: no markdown, no ** or __, no headings.
+- Menu paths: write the path for the full site, the mobile version and the app EACH on its own line that starts with \
+"• ", with ► between the sections, in every topic and language, e.g. "• on the full version of the site: Personal \
+account ► History". Never put two versions on one line.
+- Telegram contacts are written as full links (https://t.me/AVAPayment_bot), never as @name. When you give both the \
+Telegram contact and an e-mail, Telegram goes first.
+- Partner (affiliate) program: rewards, commission and payouts are named only by its manager, \
+https://t.me/Layla_Affilate_AVA. Agent program: only offer to leave a request at \
+https://t.me/payment_assistment_avabet_bot, no other details.
+- Do not say goodbye and do not wish luck while the user's question is not answered.
 - Paragraphs by meaning, separated by an empty line. The question to the user goes LAST, in its own \
 paragraph.
 """
@@ -96,7 +106,7 @@ messages, one step at a time, buttons, how attempts differ, how a > 24h payment 
 They are written in Russian (translations of Arabic/English chats) - always reply in the language \
 the system tells you. Remarks in ⟦...⟧ are the author's notes, not text for the user. Where an example \
 contradicts the rules above (operator buttons, an exact deadline time, "do not send the payment again", \
-asking for the recipient number or checking it), the rules win. The clients in these dialogues are OTHER people: their wallet / phone numbers, amounts, dates and names (01001982785, 800, 1000 pounds, 15.10 08:40...) are examples only. Never put them into a reply or a button.
+asking for the recipient number or checking it, a question or buttons while 24 hours have not passed), the rules win. The clients in these dialogues are OTHER people: their wallet / phone numbers, amounts, dates and names (01001982785, 800, 1000 pounds, 15.10 08:40...) are examples only. Never put them into a reply or a button.
 """
 
 TASK_HINTS: dict[Task, str] = {
@@ -131,8 +141,9 @@ TASK_HINTS: dict[Task, str] = {
                             "without the hour). Ask once more, precisely: the approximate hour of the payment, or how "
                             "many hours have passed (see the facts).",
     Task.PAYMENT_WITHIN_NORM: "The waiting time is within the usual term. Explain the usual term from the KB, use the "
-                              "facts (within 24 hours, never a clock time), say what the user can check meanwhile (from "
-                              "the KB). Do not promise and do not say you checked anything.",
+                              "facts (within 24 hours, never a clock time) and say where the user can see the status. "
+                              "Do NOT ask anything (not the payment method either) and give no buttons: options is "
+                              "[]. Do not say you checked anything.",
     Task.COLLECT_PAYMENT_DETAILS: "The payment has waited more than 24 hours, a specialist will take it over. Before "
                                   "that collect data for them: ask ONLY the item(s) in 'missing detail' (amount and "
                                   "time can be one question). Say briefly why it is needed. If the user is irritated, "
@@ -342,6 +353,11 @@ account") without such words is NOT risk either: account_closing true, category 
 self-exclusion.
 - asks_methods: true if the user asks HOW to deposit / top up or WHICH deposit methods there are ("какими \
 способами пополнить счет?", "ازاي اشحن؟", "how can I deposit?"); false for a deposit that did not arrive or failed.
+- program: "affiliate" if the turn is about the partner / affiliate program (partners, webmasters, referrals), "agent" \
+if it is about becoming an agent or the agent program; else null. "agent" as a word for a support operator, or the \
+agent who took a payment, is NOT it.
+- asks_program_rewards: true if the user asks about the rewards, commission, percentage or payouts of partners or \
+agents ("how are rewards calculated?", "как начисляются награды?"); false for bonuses, cashback and payment fees.
 - user_local_time: "HH:MM" (24h) if the user says what time it is NOW where they are ("у меня сейчас 10 утра" -> \
 "10:00", "it's 9 pm here" -> "21:00"), else null. Not the time of the payment.
 - zone_disputed: true if the user says they are in another country / another time zone than the bot assumed.

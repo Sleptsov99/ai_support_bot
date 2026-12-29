@@ -257,7 +257,7 @@ async def test_irritation_while_collecting_is_explained_then_second_pushback_esc
 
 async def test_payment_within_24h_is_not_escalated_even_on_operator_requests(h: Harness):
     await h.send(set_chat(), msg("deposit not arrived"), msg("40 minutes"))
-    assert "deposits are credited within 24 hours" in h.consultant.last_text("chat1")
+    assert "can take up to 24 hours" in h.consultant.last_text("chat1")
     for _ in range(8):
         await h.send(msg("I want operator"))
     assert "InvokeOperator" not in h.consultant.types()

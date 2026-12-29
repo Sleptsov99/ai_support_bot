@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from .actions import Option
 from .kb import KBEntry
+from .reply_format import AFFILIATE_MANAGER, AGENT_BOT
 
 
 @dataclass(frozen=True)
@@ -25,21 +26,37 @@ class Play:
     options: tuple[Option, ...] = ()
     note: str = ""  # extra instruction for the composer
     result: str = "Full"
+    ru: str = ""  # the wording of the customer in Russian, where the document of 29.12 gives it
+    link: str = ""  # the reply must have this link
+    bare: bool = False  # nothing after the answer: no question and no buttons of the model
 
-    def kb_entry(self) -> KBEntry:
-        return KBEntry(f"playbook-{self.key}", self.category, self.key, self.answer)
+    def text(self, language: str | None = None) -> str:
+        return self.ru if language == "ru" and self.ru else self.answer
 
-    def fact(self) -> str:
+    def kb_entry(self, language: str | None = None) -> KBEntry:
+        return KBEntry(f"playbook-{self.key}", self.category, self.key, self.text(language))
+
+    def fact(self, language: str | None = None) -> str:
         fact = ("answer with EXACTLY this content, written in the reply language (keep every step, the numbering, "
                 "the menu paths with ►, the contacts and the numbers; translate the names of the sections; no extra "
-                "conditions, no questions about the method or the status, no other topics): «" + self.answer + "»")
+                "conditions, no questions about the method or the status, no other topics): «" + self.text(language) + "»")
         return fact + (". " + self.note if self.note else "")
 
 
-GUEST_PAYMENT = (
-    "To check the payment, log in to your account and send the request again. If you cannot log in, tap "
-    "\"Forgot password\" on the login screen. If that does not help, write to support-en@ava.bet from the e-mail "
-    "given in your account and include your account number or phone number.")
+GUEST_PAYMENT = (  # edits of 29.12, п.3.3
+    "To check your payment, please log in to your account and send your request again. If you cannot log in, tap "
+    "Forgot password on the login screen. If that does not help, write to support-en@ava.bet from the email linked "
+    "to your account and include your account number or phone number")
+GUEST_PAYMENT_RU = (
+    "Чтобы проверить платеж, войдите в аккаунт и отправьте запрос снова. Если не получается войти, нажмите Забыли "
+    "пароль на экране входа. Если не помогло, напишите на support-en@ava.bet с почты, указанной в аккаунте, и укажите "
+    "номер аккаунта или телефон")
+_STATUS_PATHS = ("• on the full version of the site: Personal account ► History\n"
+                 "• on the mobile version: Personal account ► Profile ► Transfer history\n"
+                 "• in the app: Menu ► History")
+_STATUS_PATHS_RU = ("• на полной версии сайта: Личный кабинет ► История\n"
+                    "• на мобильной версии: Личный кабинет ► Профиль ► История переводов\n"
+                    "• в приложении: Меню ► История")
 
 PLAYS: dict[str, Play] = {p.key: p for p in (
     Play("withdraw_declined", "withdrawal",
@@ -66,8 +83,8 @@ PLAYS: dict[str, Play] = {p.key: p for p in (
          "2. Wait 5 minutes and request the code again"),
     Play("verify_email", "registration",
          "Confirming takes a couple of minutes:\n"
-         "- site on a computer: Personal account ► the icon next to the e-mail in \"Personal data\"\n"
-         "- site on a phone: Personal account ► Personal data ► Edit ► the pencil next to the e-mail\n"
+         "• on the full version of the site: Personal account ► the icon next to the e-mail in \"Personal data\"\n"
+         "• on the mobile version: Personal account ► Personal data ► Edit ► the pencil next to the e-mail\n"
          "Open the link from the letter. A confirmed e-mail is needed for withdrawals, for restoring access and for "
          "letters to support.",
          options=(Option("email:done", "Confirmed"), Option("email:not_received", "No letter came"),
@@ -129,7 +146,63 @@ PLAYS: dict[str, Play] = {p.key: p for p in (
          "already sent the money, send the receipt or the SMS from the wallet.",
          note="Answer only this; do not ask how much time has passed, the method or the amount, and attach no "
               "buttons"),
-    Play("guest_payment", "deposit", GUEST_PAYMENT,
+    # Edits of 29.12, п.1: under 24 hours - the term, where to look and "write here after 24 hours"; no question, no buttons
+    Play("within_norm_deposit", "deposit",
+         "I understand you are waiting for your money. Crediting can take up to 24 hours from the moment of the "
+         "payment, and this time has not passed yet.\n\nYou can see the payment status in the transaction history:\n"
+         + _STATUS_PATHS + "\n\nIf the money has not arrived 24 hours after the payment, write to us in this chat and "
+         "we will check everything",
+         ru="Понимаю, что вы ждете деньги. Зачисление может занять до 24 часов с момента платежа, этот срок еще не "
+            "истек.\n\nСтатус платежа можно посмотреть в истории операций:\n" + _STATUS_PATHS_RU
+            + "\n\nЕсли через 24 часа после платежа деньги не придут, напишите нам в этот чат, и мы все проверим",
+         note="Do not ask anything, do not offer to wait or to check something", bare=True),
+    Play("within_norm_withdrawal", "withdrawal",
+         "I understand you are waiting for your money. A withdrawal can take up to 24 hours from the moment of the "
+         "request, and this time has not passed yet.\n\nYou can see the status of the withdrawal in the transaction "
+         "history:\n" + _STATUS_PATHS + "\n\nIf the money has not arrived 24 hours after the request, write to us in "
+         "this chat and we will check everything",
+         ru="Понимаю, что вы ждете деньги. Вывод может занять до 24 часов с момента создания заявки, этот срок еще не "
+            "истек.\n\nСтатус вывода можно посмотреть в истории операций:\n" + _STATUS_PATHS_RU
+            + "\n\nЕсли через 24 часа после создания заявки деньги не придут, напишите нам в этот чат, и мы все проверим",
+         note="Do not ask anything, do not offer to wait or to check something", bare=True),
+    # ...over 24 hours: which method (the buttons of the GEO, or the player writes it)
+    Play("method_deposit", "deposit",
+         "I am sorry your money has not arrived yet. Let us check the payment. Which payment method did you use?",
+         ru="Жаль, что деньги еще не пришли. Давайте проверим платеж. Каким способом вы пополняли счет?"),
+    Play("method_deposit_manual", "deposit",
+         "I am sorry your money has not arrived yet. Let us check the payment. Please write which payment method you "
+         "used: the name of the wallet, bank or payment system",
+         ru="Жаль, что деньги еще не пришли. Давайте проверим платеж. Напишите, пожалуйста, каким способом вы пополняли "
+            "счет: название кошелька, банка или платежной системы"),
+    Play("method_withdrawal", "withdrawal",
+         "I am sorry your money has not arrived yet. Let us check the withdrawal. Which method did you choose for it?",
+         ru="Жаль, что деньги еще не пришли. Давайте проверим вывод. Какой способ вывода вы выбрали?"),
+    Play("method_withdrawal_manual", "withdrawal",
+         "I am sorry your money has not arrived yet. Let us check the withdrawal. Please write which method you chose "
+         "for it: the name of the wallet, bank or payment system",
+         ru="Жаль, что деньги еще не пришли. Давайте проверим вывод. Напишите, пожалуйста, какой способ вывода вы "
+            "выбрали: название кошелька, банка или платежной системы"),
+    # Edits of 29.12, п.5: the affiliate programme and the agent programme
+    Play("affiliate", "partnership",
+         f"Our manager will tell you about the affiliate program. Write to them on Telegram: {AFFILIATE_MANAGER}",
+         ru=f"О партнерской программе вам расскажет наш менеджер. Напишите ему в Telegram: {AFFILIATE_MANAGER}",
+         link=AFFILIATE_MANAGER, bare=True),
+    Play("affiliate_rewards", "partnership",
+         "The manager of the affiliate program will tell you the size of the rewards and the payout terms. Write to "
+         f"them on Telegram: {AFFILIATE_MANAGER}",
+         ru="Размер наград и условия выплат вам назовет менеджер партнерской программы. Напишите ему в Telegram: "
+            f"{AFFILIATE_MANAGER}", link=AFFILIATE_MANAGER, bare=True),
+    Play("agent", "partnership", f"To become an agent, leave a request through this bot: {AGENT_BOT}",
+         ru=f"Чтобы стать агентом, оставьте заявку через этот бот: {AGENT_BOT}",
+         note="Give no other details of the agent program", link=AGENT_BOT, bare=True),
+    Play("agent_rewards", "partnership", f"You can leave a request through this bot: {AGENT_BOT}",
+         ru=f"Вы можете оставить заявку через этот бот: {AGENT_BOT}",
+         note="Give no other details of the agent program: no terms, no commission", link=AGENT_BOT, bare=True),
+    Play("program_clarify", "partnership", "Could you please tell me which program you are asking about?",
+         ru="Подскажите, пожалуйста, о какой программе вы спрашиваете?",
+         options=(Option("prog:affiliate", "Affiliate program"), Option("prog:agent", "Agent program")),
+         note="ONE short question, the buttons are attached by the system", result="Partial"),
+    Play("guest_payment", "deposit", GUEST_PAYMENT, ru=GUEST_PAYMENT_RU, bare=True,
          note="The player is NOT logged in: without the account the payment cannot be checked. Do not ask how much "
               "time has passed, the method, the amount or a receipt, and do not offer an operator"),
     Play("language", "greeting", "I will answer in your language, please describe your question.",
@@ -279,6 +352,69 @@ RECIPIENT_NUMBER = re.compile(
     r"(?:احول|أحول|ابعت|اودع|أودع) (?:على|علي|ل) (?:انهي|أنهي|اي|أي) رقم|"
     r"num[ée]ro (?:du )?(?:destinataire|b[ée]n[ée]ficiaire|de (?:transfert|d[ée]p[ôo]t))|"
     r"(?:ce|le) num[ée]ro (?:est )?(?:correct|bon)|n[aá]mbari ya (?:mpokeaji|kutuma)", re.I)
+
+
+# ------------------------------------------------- partner / agent programmes (edits of 29.12, п.5)
+
+_AGENT = re.compile(
+    r"(?:becom(?:e|ing)|be|work(?:ing)? as|register as|apply (?:as|to be)|join as)\s+(?:(?:an?|your|the|avabet|payment|cash|"
+    r"betting|official)\s+)*agents?\b|\bagents?'?s?\s+(?:program(?:me)?|scheme|application|commission|network)\b|"
+    r"\bagents?\s+(?:or|and|vs\.?)\s+(?:affiliat|partner)|агентск\w+|(?:стать|быть|работать|хочу)\s+(?:\w+\s+)?агент(?:ом|ами)|"
+    r"(?:اكون|أكون|اصبح|أصبح|تصبح|ابقى|أبقى|ابقي|اشتغل|أشتغل|اعمل|أعمل)\s+(?:ك|كـ)?(?:ال)?وكيل|"
+    r"(?:برنامج|نظام)\s+(?:ال)?(?:وكلاء|وكيل|وكالة|وكاله)|(?:عايز|عاوز|اريد|أريد|طلب)\s+(?:ال)?(?:وكال[ةه]|توكيل)|"
+    r"(?:devenir|être)\s+(?:un\s+)?agent|programme\s+(?:d['’]|des\s+)agents?|"
+    r"(?:ser|hacerme|convertirme en)\s+(?:un\s+)?agente|programa de agentes|"
+    r"(?:acente|bayi|ajan)\s+ol\w*|(?:acente|bayi)lik|(?:kuwa|niwe)\s+wakala|mpango wa (?:ma)?wakala", re.I)
+_AFFILIATE = re.compile(
+    r"affiliat|\bpartner(?:ship)?s?\s+program|(?:becom(?:e|ing)|be)\s+(?:(?:an?|your|avabet)\s+)*partner\b|"
+    r"партн[её]рск\w+\s+(?:програм|или|и\s)|партн[её]рк[аиуе]\b|афф?илиат|(?:стать|быть)\s+(?:\w+\s+)?партн[её]ром|у меня есть партн|"
+    r"(?:برنامج|نظام)\s+(?:ال)?(?:شراك[ةه]|شركاء|شريك|احال[ةه]|إحال[ةه]|تسويق)|[اأ]فل[يى]+[تي]+ت?|التسويق بالعمول[ةه]|"
+    r"(?:اكون|أكون|اصبح|أصبح|ابقى|أبقى)\s+شريك|"
+    r"\baffili|devenir\s+(?:un\s+)?partenaire|programme\s+(?:de\s+)?parten|afiliad|programa de (?:socios|afili)|"
+    r"ortakl[ıi]k program|partner ol|mpango wa (?:washirika|ushirika)|kuwa mshirika", re.I)
+# inside the conversation about the programmes a single word is enough
+_AGENT_WORD = re.compile(r"\bagents?\b|агент|وكيل|وكلاء|agente|wakala|acente|bayi", re.I)
+_AFFILIATE_WORD = re.compile(r"\bpartner|партн|شريك|شراك|partenaire|socio|ortak|mshirika", re.I)
+_REWARD_WORDS = (r"rewards?|commissions?|earnings|награ[дж]\w*|вознагражд\w*|комисси\w*|(?:ال)?مكاف[آأا]+ت|(?:ال)?عمول\w*|"
+                 r"r[ée]compenses?|recompensas?|comisi[oó]n\w*|ödül\w*|komisyon\w*|zawadi|kamisheni")
+_COUNTED = (r"calculat\w*|comput\w*|accru\w*|начисл\w*|счита\w*|рассчит\w*|(?:ال)?احتساب|(?:ب?ت|ي)?(?:ت)?حسب|(?:طريق[ةه]|كيفي[ةه]) حساب|"
+            r"calcul\w*|hesapla\w*|hukokotolewa|hesabiwa|huhesabiwa")
+REWARDS = re.compile(rf"(?<!\w)(?:{_REWARD_WORDS})(?!\w).{{0,40}}?(?<!\w)(?:{_COUNTED})(?!\w)|"
+                     rf"(?<!\w)(?:{_COUNTED})(?!\w).{{0,40}}?(?<!\w)(?:{_REWARD_WORDS})(?!\w)", re.I)
+_REWARDS_IN_CONTEXT = re.compile(
+    rf"(?<!\w)(?:{_REWARD_WORDS})(?!\w)|payouts?|\bearn|\bpaid\b|\bpay me\b|percent|\d\s*%|rev ?share|\bcpa\b|"
+    r"how much (?:do|can|will|would) (?:i|you|we)|выплат|процент|заработ|зарабат|плат(?:ят|ите|ить)|доход|ревшар|"
+    r"сколько .{0,20}(?:получ|плат)|(?:ا|أ|ال)رباح|نسب[ةه]|(?:ا|أ|ه|ح)كسب|بتدفع|r[ée]mun[ée]r|gagn|gan(?:o|ar|ancia)|cu[aá]nto|"
+    r"kazan|ne kadar|malipo|asilimia|kiasi gani", re.I)
+
+
+def program(text: str, in_context: bool = False) -> str | None:
+    """Which programme the player's words name: "affiliate", "agent", "both" or None."""
+    t = text or ""
+    agent = bool(_AGENT.search(t) or in_context and _AGENT_WORD.search(t))
+    affiliate = bool(_AFFILIATE.search(t) or in_context and _AFFILIATE_WORD.search(t))
+    return "both" if agent and affiliate else "agent" if agent else "affiliate" if affiliate else None
+
+
+def asks_rewards(text: str, in_context: bool = False) -> bool:
+    """"How are rewards calculated?". Without a word about a programme a bonus, cashback or a payment fee is not it."""
+    t = text or ""
+    if in_context:
+        return bool(REWARDS.search(t) or _REWARDS_IN_CONTEXT.search(t))
+    return bool(REWARDS.search(t)) and not any(
+        rx.search(t) for rx in (_BONUS_WORDS, _CASHBACK, _CODE_DEPOSIT, _CODE_WITHDRAW, _BET_WORDS))
+
+
+_QUESTION = re.compile(
+    r"^\W*(?:how|what|when|where|why|which|who|can|could|do|does|is|are|как|что|сколько|когда|где|куда|почему|зачем|какой|"
+    r"какая|какие|каким|можно|كيف|ازاي|إزاي|ازاى|متى|امتى|إمتى|كم|بكام|فين|وين|اين|أين|ليه|لماذا|هل|ما هي|ما هو|ايه|إيه|"
+    r"comment|combien|quand|où|pourquoi|quel\w*|est-ce|c[oó]mo|cu[aá]nto|cu[aá]ndo|d[oó]nde|por qu[eé]|nasıl|ne zaman|"
+    r"neden|kaç|jinsi|lini|wapi|kwa nini)(?!\w)", re.I)
+
+
+def is_question(text: str) -> bool:
+    """The player asks something: such a message is never answered with a goodbye (edits of 29.12, п.5.2.6)."""
+    return _words(text) >= 2 and bool(re.search(r"[?؟]", text) or _QUESTION.search(text))
 
 
 def _words(text: str) -> int:

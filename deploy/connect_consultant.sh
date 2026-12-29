@@ -31,7 +31,6 @@ echo "1/4. Настройки (Enter = оставить как есть)"
 read -rp "Адрес API от поддержки, вместе с {token} [${api:-не задан}]: " x; api=${x:-$api}
 read -rsp "Токен бота, при вводе не виден [$([ -n "$token" ] && echo сохранён || echo не задан)]: " x; echo; token=${x:-$token}
 read -rp "Секрет вебхука [$([ -n "$secret" ] && echo сохранён || echo придумать новый)]: " x; secret=${x:-$secret}
-read -rp "Тестовый виджет: передавать оператору и игроков без ID? [Y/n]: " guests
 
 api=$(echo "$api" | tr -d '[:space:]'); token=$(echo "$token" | tr -d '[:space:]'); secret=$(echo "$secret" | tr -d '[:space:]')
 [[ "$api" =~ ^https?://.*\{token\} ]] || die "в адресе API должно быть {token} буквально, например https://host/chatbot/{token}/messages"
@@ -43,7 +42,6 @@ cp -p .env .env.bak
 put CONSULTANT_API_URL "$api"
 put CONSULTANT_BOT_TOKEN "$token"
 put WEBHOOK_SECRET "$secret"
-put L1_ONLY_AUTHORIZED "$([[ "$guests" =~ ^[NnНн] ]] && echo 1 || echo 0)"
 put COMPOSE_PROFILES live
 chmod 600 .env
 

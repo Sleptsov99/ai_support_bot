@@ -76,7 +76,7 @@ async def test_a_guest_payment_gets_the_log_in_template_without_the_time_questio
     calls = record(h)
     await h.send(set_chat(), guest(text))
     assert calls[-1].task is Task.ANSWER and calls[-1].task is not Task.ASK_WAIT_TIME
-    assert "log in to your account and send the request again" in facts(calls[-1])
+    assert "log in to your account and send your request again" in facts(calls[-1])
     assert "support-en@ava.bet" in h.consultant.last_text("chat1")
     d = await h.dialogue()
     assert d.payment is None and d.active
@@ -93,11 +93,9 @@ async def test_the_guest_payment_template_uses_the_arabic_address_for_arabic(h: 
     assert "support-ar@ava.bet" in h.consultant.last_text("chat1")
 
 
-async def test_a_guest_with_charged_not_credited_gets_the_template(h: Harness):
+async def test_a_guest_with_a_failed_payment_gets_the_template_at_once(h: Harness):
     calls = record(h)
-    await h.send(set_chat(), guest("my deposit failed"))
-    assert calls[-1].task is Task.CLARIFY_PAYMENT_KIND
-    await h.send(guest(variant="pay:charged"))
+    await h.send(set_chat(), guest("my deposit failed"))  # 29.12 п.3.2.2: any payment problem, nothing to clarify
     assert "log in to your account" in facts(calls[-1])
     assert "InvokeOperator" not in h.consultant.types("chat1")
 

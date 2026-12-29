@@ -338,7 +338,11 @@ class Dispatcher:
         raise error
 
     async def _give_up(self, chat: str) -> None:
-        """No form of the answer is accepted: an operator is better than silence."""
+        """No form of the answer is accepted: an operator is better than silence (never for a player without an ID)."""
+        d = await self.engine.store.get(chat)
+        if d is None or self.engine.is_guest(d):
+            log.error("chat %s: no answer could be delivered; no user ID, so no operator is called", chat)
+            return
         log.error("chat %s: no answer could be delivered, calling an operator", chat)
         try:
             await self.client.send(InvokeOperator(chat_id=chat))

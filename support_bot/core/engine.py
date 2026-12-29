@@ -59,6 +59,7 @@ from .llm import (
 from . import playbook
 from .personas import PersonaRegistry
 from .receipts import InMemoryReceipts
+from .reply_format import AFFILIATE_MANAGER, AGENT_BOT, PAYMENT_BOT, telegram_links, tidy
 from .state import UNKNOWN_ISSUE, own_key, ContactMemory, Dialogue, DialogueStore, Issue, PaymentCase
 from .timeparse import (
     COUNTRY_TZ,
@@ -194,6 +195,15 @@ def _mixed_with_russian(text: str) -> bool:
     cyr = len(_CYRILLIC.findall(text))
     other = len(re.findall(r"[^\W\d_]", text)) - cyr
     return cyr > 0 and other >= 4
+
+
+def _without_last_question(text: str) -> str:
+    """The text without the question(s) at its end; a text that is only a question stays."""
+    while True:
+        sentences = [x.strip() for x in _split_sentences(text) if x.strip()]
+        if len(sentences) < 2 or not sentences[-1].endswith(("?", "؟")):
+            return text
+        text = text[:text.rfind(sentences[-1])].rstrip()
 
 
 def _split_sentences(text: str) -> list[str]:
@@ -542,6 +552,16 @@ class Engine:
                 analysis = replace(analysis, category="withdrawal", understood=True, payment_issue=None,
                                    payment_unclear=False)
 
+        if not play:
+            play = self._program_play(d, "\n".join(filter(None, [text, model_text if pivot else None])), analysis, forced)
+            if play and variant:
+                forced = {**forced, "play": play}
+        if typed_text and not variant and (play or playbook.is_question(user_words)):
+            # 29.12 п.5.2.6: "How are rewards calculated?" got "Glad I could help": a question is never a goodbye
+            analysis = replace(analysis, gratitude=False,
+                               confirmation=None if analysis.confirmation == "yes" else analysis.confirmation,
+                               signal="new_request" if analysis.signal == "closing" else analysis.signal)
+
         d.last_signal = analysis.signal
         ctx = _Ctx(d=d, text=model_text, media=media, reply_to=last.message_id, analysis=analysis, pivot=pivot,
                    kind_answer=forced.get("payment_kind"), not_receipt=not_receipt, seen=tuple(seen),
@@ -626,6 +646,11 @@ class Engine:
         # Retest 2.12, the table of wordings: a fixed answer (and buttons) for the frequent requests
         prev_play, d.last_play = d.last_play, None
         if await self._play_followup(ctx, prev_play):
+            return
+        if self._guest(d) and (a.payment_unclear or ctx.play == "withdraw_declined"):
+            # 29.12 п.3.2.2: any problem with a payment of a guest: log in and send the request again
+            await self._guest_payment(ctx, "withdrawal" if ctx.play else
+                                      a.category if a.category in PAYMENT_KINDS else d.current)
             return
         if ctx.play and (ctx.play_forced or d.awaiting not in ("wait_time", "payment_details")):
             await self._play(ctx)
@@ -766,7 +791,9 @@ class Engine:
 
     def _guest(self, d: Dialogue) -> bool:
         """A player who is not logged in: the platform sent no user ID, so L1 cannot see the account."""
-        return self.cfg.l1_only_authorized and not (d.client_id or "").strip()
+        return self.cfg.l1_only_authorized and (d.client_id or "").strip().lower() in NO_USER_ID
+
+    is_guest = _guest
 
     def _wording(self, d: Dialogue, typed: str, words: str, a: Analysis,
                  pivot: bool) -> tuple[str | None, Analysis, bool]:
@@ -817,7 +844,56 @@ class Engine:
         d.pending_wait = {}
         d.issue.turns += 1
         d.last_play = key
-        await self._say(ctx, Task.ANSWER, kb=(play.kb_entry(),), facts=(play.fact(),), options=play.options)
+        if key == "program_clarify":
+            self._await(d, "program")
+        elif key.startswith(("affiliate", "agent")):
+            d.program, d.program_question = key.split("_")[0], None
+        await self._say_play(ctx, play)
+
+    async def _say_play(self, ctx: _Ctx, play: playbook.Play, task: Task = Task.ANSWER, facts: tuple[str, ...] = (),
+                        **kw) -> None:
+        """An answer with a fixed content (playbook.py), in the customer's own words where the document gives them."""
+        lang = self.policy.pivot if ctx.pivot else ctx.d.language
+        await self._say(ctx, task, kb=(play.kb_entry(lang),), facts=(play.fact(lang), *facts),
+                        options=kw.pop("options", play.options), bare=play.bare, must_have=play.link or None, **kw)
+
+    def _program_play(self, d: Dialogue, text: str, a: Analysis, forced: dict) -> str | None:
+        """Edits of 29.12, п.5: the partner programme, the agent programme and "how are rewards calculated?"."""
+        if forced.get("program"):  # a button under "which program?"
+            rewards = d.program_question == "rewards"
+            return forced["program"] + ("_rewards" if rewards else "")
+        if not text or forced.get("category") not in (None, "partnership"):
+            return None
+        here = d.current == "partnership" or d.awaiting == "program"
+        if a.payment_issue or a.risk or (a.category in PAYMENT_KINDS and not here):
+            return None
+        named = playbook.program(text, in_context=here and not a.wants_operator)
+        if a.wants_operator and not named:
+            return None
+        rewards = playbook.asks_rewards(text, in_context=here or bool(named))
+        if not rewards and a.asks_program_rewards:
+            rewards = here or bool(named or a.program or d.program) or a.category == "partnership"
+        elif rewards and not (here or named) and d.current in ("bonuses", "casino", "sport"):
+            return None  # "how are the rewards calculated?" about a bonus
+        named = named or a.program
+        if d.awaiting == "program" and named in ("affiliate", "agent") and d.program_question == "rewards":
+            rewards = True
+        if rewards:
+            named = named or d.program
+            if named in ("affiliate", "agent"):
+                return f"{named}_rewards"
+            d.program_question = "rewards"
+            return "program_clarify"
+        if named == "both":
+            d.program_question = "general"
+            return "program_clarify"
+        if named:
+            return named
+        if here and d.program == "agent" and a.category in (None, "partnership") and not (
+                a.noise or a.greeting or a.gratitude or a.off_topic or a.wants_operator or a.confirmation
+                or a.signal in ("closing", "noise")) and not forced:
+            return "agent_rewards"  # п.5.2.4: any question about the agent programme gets only the request link
+        return None
 
     async def _play_followup(self, ctx: _Ctx, prev: str | None) -> bool:
         """After the withdrawal / bonus conditions: "all of that is done and it is still declined"."""
@@ -857,8 +933,7 @@ class Engine:
         d.pending_wait = {}
         d.issue.turns += 1
         note("guest_payment")
-        play = playbook.PLAYS["guest_payment"]
-        await self._say(ctx, Task.ANSWER, kb=(play.kb_entry(),), facts=(play.fact(),))
+        await self._say_play(ctx, playbook.PLAYS["guest_payment"])
 
     async def _guest_no_handoff(self, ctx: _Ctx, reason: str, task: Task) -> None:
         """Where a logged-in player would go to L1, a guest gets the bot's own answer (retest 2.12)."""
@@ -1118,8 +1193,8 @@ class Engine:
                 await self._collect_details(ctx, first=True)
                 return
             p.within_norm = True
-            await self._say(ctx, Task.PAYMENT_WITHIN_NORM, kb=self._kb(f"{p.kind} processing time", p.kind),
-                            facts=self._deadline_facts(d, lo, p.kind))
+            await self._say_play(ctx, playbook.PLAYS[f"within_norm_{p.kind}"], Task.PAYMENT_WITHIN_NORM,
+                                 facts=self._deadline_facts(d, lo, p.kind))
             return
 
         if a.signal == "closing" and not a.payment_issue:  # "ok thanks" instead of the time: let them go
@@ -1418,6 +1493,11 @@ class Engine:
             missing = "+".join(todo)
             p.details_asked.append(missing)
             self._await(d, "payment_details")
+            if missing == "method":  # 29.12 п.1: the wording of the document, with the buttons of the GEO or without a list
+                manual = "" if self._geo_methods(d) else "_manual"
+                await self._say_play(ctx, playbook.PLAYS[f"method_{p.kind}{manual}"], Task.COLLECT_PAYMENT_DETAILS,
+                                     missing=missing, options=self._detail_options(d, missing))
+                return
             await self._say(ctx, Task.COLLECT_PAYMENT_DETAILS, missing=missing,
                             options=self._detail_options(d, missing))
             return
@@ -1502,7 +1582,9 @@ class Engine:
         return tuple(Option(c.variant_id, c.label) for c in CATEGORIES)
 
     async def _say(self, ctx: _Ctx, task: Task, options: tuple[Option, ...] = (), kb: tuple = (),
-                   facts: tuple[str, ...] = (), missing: str | None = None, check: bool = True) -> None:
+                   facts: tuple[str, ...] = (), missing: str | None = None, check: bool = True,
+                   bare: bool = False, must_have: str | None = None) -> None:
+        """``bare``: the text ends with the answer - no question and no buttons of the model."""
         d, a = ctx.d, ctx.analysis
         assert d.persona is not None and d.language is not None
         lang = self.policy.pivot if ctx.pivot else d.language
@@ -1539,6 +1621,7 @@ class Engine:
             facts=facts + self._context_facts(d, task),
             missing_detail=missing,
             previous_contact=d.previous_contact,
+            must_have=must_have,
         )
         try:
             composed = await self.llm.compose(req)
@@ -1555,7 +1638,8 @@ class Engine:
                                 and not self._mixed_script(o.label, d)  # п.4, п.24
                                 and not self._foreign_data(o.label, d)  # retest п.1
                                 and not _PLACEHOLDER.search(o.label))  # retest 11.12 п.9
-        if task in SYSTEM_BUTTONS_ONLY:
+        waiting = d.payment is not None and d.payment.within_norm and d.current == d.payment.kind
+        if task in SYSTEM_BUTTONS_ONLY or bare or waiting:  # 29.12 п.1: no "I'll wait" / "Check my history" under 24 h
             opts = options  # retest п.8: the buttons under a question answer exactly that question
         if any(o.id.startswith("wait:") for o in opts) and _ASKS_FILE.search(composed.text or ""):
             opts = tuple(o for o in opts if not o.id.startswith("wait:"))  # retest 30.11 п.9
@@ -1563,6 +1647,8 @@ class Engine:
             opts = ()  # the bot leaves the chat / the dialogue is over / a risk reply: nothing to tap
         d.offered = {o.id: o.label for o in opts if not o.id.startswith(("cat:", "q:", "wait:", "confirm:"))}
         text = self._finish_text(composed.text, task, d)
+        if bare:
+            text = _without_last_question(text)
         if method_buttons and task is not Task.ANSWER:
             text = self._strip_method_list(text, self._geo_methods(d))
         d.history.append(Turn("bot", text))
@@ -1585,6 +1671,8 @@ class Engine:
                 text = re.sub(r"\s+([.?!؟])", r"\1", stripped)
                 if d.history and d.history[-1].role == "bot":
                     d.history[-1] = Turn("bot", text)
+        if must_have and must_have not in text:  # lost in a translation
+            text = f"{text}\n\n{must_have}"
         d.remember_sent(text)
         ctx.out.add(Say(text, opts, ctx.reply_to, composed.result, d.issue.category if d.current else None))
 
@@ -1850,6 +1938,11 @@ class Engine:
     def _context_facts(self, d: Dialogue, task: Task) -> tuple[str, ...]:
         """Facts every reply may need: GEO payment methods (п.6/24) and the support contact by language (п.15)."""
         facts: list[str] = []
+        if d.current == "partnership" and task not in (Task.GOODBYE, Task.ASK_RESOLVED):
+            facts.append("answer the question itself: do not ask what the user sees on the screen and do not say goodbye")
+        if d.payment and d.payment.within_norm and d.current == d.payment.kind:
+            facts.append("24 hours have not passed since the payment: do not ask for the payment method, the amount or a "
+                         "receipt, and give no buttons")
         if self._guest(d) and task is not Task.RISK_GUEST:
             facts.append(GUEST_FACT)
         topic = d.payment.kind if d.payment else d.issue.category if d.current else None
@@ -1871,9 +1964,10 @@ class Engine:
             facts.append("do NOT mention any e-mail, Telegram bot or other channel: the colleague continues here")
             return tuple(facts)
         support = "support-ar@ava.bet" if d.language == "ar" else "support-en@ava.bet"
-        facts.append(f"general support e-mail for this user: {support}; payments: payment-support@ava.bet or "
-                     "Telegram @AVAPayment_bot; closing the account / self-exclusion: block@ava.bet; documents: security@ava.bet; "
-                     "becoming an agent: Telegram @payment_assistment_avabet_bot; partnership: info@ava.bet. "
+        facts.append(f"general support e-mail for this user: {support}; payments: Telegram {PAYMENT_BOT} (always first) "
+                     "or payment-support@ava.bet; closing the account / self-exclusion: block@ava.bet; documents: "
+                     f"security@ava.bet; becoming an agent, the agent program: Telegram {AGENT_BOT}; the partner "
+                     f"(affiliate) program: Telegram {AFFILIATE_MANAGER}; offers of cooperation: info@ava.bet. "
                      "Give only the contact that fits the question, no other addresses")
         return tuple(facts)
 
@@ -1884,7 +1978,7 @@ class Engine:
             text = _MARKDOWN.sub(lambda m: m.group(1) or m.group(2), text)
         if d.language == "ar":
             text = text.replace("support-en@ava.bet", "support-ar@ava.bet")
-        text = text.strip()
+        text = tidy(text.strip())  # 29.12: Telegram links, Telegram before the e-mail, a line per menu path
         sentences = [x for x in _split_sentences(text) if x.strip()]
         if task in (Task.HANDOFF, Task.RISK_SUPPORT):
             if len(sentences) > 1:  # retest п.9: no "you can also write to payment-support@ / @AVAPayment_bot"
@@ -1926,6 +2020,8 @@ class Engine:
 
     def _problems(self, req: ComposeRequest, text: str, sources: list[str]) -> tuple[str, ...]:
         problems = check_reply(text, sources=sources).problems
+        if req.must_have and req.must_have not in telegram_links(text):
+            problems += (f"the link {req.must_have} is missing: give it exactly",)
         if req.task not in (Task.HANDOFF, Task.RISK_SUPPORT) and promises_handoff(text):  # п.4
             problems += ("promises to connect / pass to an operator, but there is no hand-off: never say that",)
         if BROKEN_CHAR in (text or ""):  # retest 29.11 п.3: the model sometimes emits "��" inside a word
@@ -1945,13 +2041,18 @@ class Engine:
 
     def _repair(self, req: ComposeRequest, text: str, sources: list[str]) -> str | None:
         """The draft without the sentences that break a rule; None if nothing useful is left."""
+        part = replace(req, must_have=None)
         paragraphs = []
         for para in re.split(r"\n\s*\n", text or ""):
-            kept = [x for x in _split_sentences(para) if x.strip() and not self._problems(req, x, sources)]
-            if kept:
-                paragraphs.append(" ".join(x.strip() for x in kept))
+            lines = []
+            for line in para.split("\n"):  # the lines of a list (menu paths) stay lines
+                kept = [x.strip() for x in _split_sentences(line) if x.strip() and not self._problems(part, x, sources)]
+                if kept:
+                    lines.append(" ".join(kept))
+            if lines:
+                paragraphs.append("\n".join(lines))
         out = "\n\n".join(paragraphs).strip()
-        return out if len(out) >= 15 else None
+        return out if len(out) >= 15 and not self._problems(req, out, sources) else None
 
     async def _fallback(self, req: ComposeRequest) -> Composed:
         """Last resort: the KB answer as is (no styling) or a fixed text for the task.
@@ -1961,8 +2062,11 @@ class Engine:
         """
         note("fallback")
         options: tuple[Option, ...] = ()
-        if req.kb and req.task in (Task.ANSWER, Task.PAYMENT_WITHIN_NORM):
+        if req.kb and (req.task in (Task.ANSWER, Task.PAYMENT_WITHIN_NORM) or req.kb[0].id.startswith("playbook-")):
             candidates, result = [req.kb[0].answer], "Full"
+        elif req.task is Task.ANSWER and req.category == "partnership":  # 29.12 п.5: not "what do you see on the screen?"
+            play = playbook.PLAYS["program_clarify"]
+            candidates, result, options = [play.text(req.language)], "Partial", play.options
         elif req.task in (Task.ANSWER, Task.CLARIFY_UNRECOGNIZED, Task.DEFLECT_OPERATOR, Task.NUDGE):
             cat = BY_KEY.get(req.category or "")
             label = cat.label.lower() if cat and cat.questions else None
@@ -2370,8 +2474,11 @@ PLAY_BUTTONS: dict[str, dict] = {
     "cb:vip": {"play": "vip_cashback", "label": "VIP cashback"},
     "cb:refund": {"category": "complaint", "question": "Верните мои деньги! Хочу возврат средств."},
     "cb:withdraw": {"play": "how_withdraw", "label": "a withdrawal"},
+    "prog:affiliate": {"program": "affiliate", "label": "Affiliate program"},
+    "prog:agent": {"program": "agent", "label": "Agent program"},
     "bal:bet": {"play": "bet_missing", "label": "my winnings or a bet are missing"},
 }
+NO_USER_ID = {"", "0", "null", "none", "undefined", "00000000-0000-0000-0000-000000000000"}
 GUEST_FACT = (
     "the user is NOT logged in to an account (the platform sent no user ID): nobody can look at their account and "
     "no colleague can be connected. Help yourself with the instructions of the knowledge base. Never offer, promise "

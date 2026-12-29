@@ -101,6 +101,8 @@ class Analysis:
     asks_methods: bool = False  # "how can I top up?" / "which deposit methods?" (retest 29.11 п.2)
     account_closing: bool = False  # "I want to close my account" without an addiction / self-exclusion signal
     account_number: str | None = None  # the message is only an account / ID number
+    program: Literal["affiliate", "agent"] | None = None  # the partner / agent programme this turn is about (29.12 п.5)
+    asks_program_rewards: bool = False  # rewards, commission or payouts of the partners / agents
     english_text: str | None = None  # set by the engine in pivot mode: the translated text the model read
 
     @property
@@ -156,6 +158,7 @@ class ComposeRequest:
     missing_detail: str | None = None  # COLLECT_PAYMENT_DETAILS: which field to ask for
     fix_hint: str | None = None  # set on a retry after the fact check failed
     previous_contact: str | None = None
+    must_have: str | None = None  # a link the reply must contain
 
 
 @dataclass(frozen=True)
