@@ -47,6 +47,8 @@ async def test_the_word_complaint_is_not_asked_again(h: Harness, words, country)
     h.engine._clock = lambda: NOW
     calls = record(h)
     await h.send(set_chat(), msg(words, media=doc(), country=country, language="en"))
+    assert calls[-1].task is Task.ASK_WAIT_TIME  # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file
+    await h.send(msg(None, variant="wait:gt24", country=country, language="en"))
     p = (await h.dialogue()).payment
     assert p and p.kind == "withdrawal"
     assert p.details["wallet"] == "ends with 6543 (from the receipt)" and p.details["method"] == "OPay"
@@ -75,6 +77,8 @@ async def test_the_card_keeps_the_client_words_apart_from_what_the_bot_read(h: H
     await h.send(set_chat(), msg("الايداع مجاش من 3 أيام", media=[{"$type": "MediaPhoto", "id": "s",
                                                                     "mimeType": "image/png", "size": 10}],
                                  language="ar"))
+    # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date on the receipt
+    await h.send(msg(None, variant="wait:gt24", language="ar"))
     for text in ("Vodafone Cash", "01001982785", "ok"):
         await h.send(msg(text, language="ar"))
     note = l1_note(h)

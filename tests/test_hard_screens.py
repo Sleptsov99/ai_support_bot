@@ -111,11 +111,10 @@ async def test_amount_on_the_receipt_differs_from_the_players_words(h: Harness):
     h.llm.compose = spy
     await over_24h_case(h)
     await h.send(msg(None, media=photo("s1")))
-    assert any("differs from the receipt" in f for f in calls[-1].facts)  # asked once, politely
-    assert "InvokeOperator" not in h.consultant.types()
-    await h.send(msg("sorry, 300 is right"))
+    # retest 18.12 п.1: never «which amount is right?» - both amounts go to the card with «amounts do not match»
+    assert not any("differs from the receipt" in f or "which is right" in f for c in calls for f in c.facts)
     note = next(p["text"] for p in h.consultant.for_chat("chat1") if "AI Support Bot -> L1" in (p.get("text") or ""))
-    assert "receipt_mismatch: amount: the client wrote «1000»" in note and "300" in note
+    assert "AMOUNTS DO NOT MATCH (суммы не совпадают): the client wrote «1000»" in note and "300" in note
 
 
 # ---------------------------------------------------------------- /admin/stats

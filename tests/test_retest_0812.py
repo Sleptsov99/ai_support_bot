@@ -162,7 +162,8 @@ async def test_a_receipt_with_a_logo_only_is_not_followed_by_the_question_about_
     await h.send(set_chat(), msg("Депозит не пришел", media=photo("s"), country="KG", language="ru"))
     d = await h.dialogue()
     assert d.payment.details["method"] == RECEIPT_METHOD
-    assert all(c.missing_detail != "method" for c in calls) and Task.ASK_WAIT_TIME not in [c.task for c in calls]
+    assert all(c.missing_detail != "method" for c in calls)
+    assert calls[-1].task is Task.ASK_WAIT_TIME  # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file
     facts = " ".join(calls[-1].facts)
     assert "do NOT ask for it" in facts and "NOT read from the receipt: the payment method" not in facts
 
@@ -183,7 +184,7 @@ async def test_the_withdrawal_request_on_the_page_is_what_the_bot_sees_before_th
     await h.send(msg("вывод не пришел", country="KG", language="ru"))
     d = await h.dialogue()
     assert "29.07.2026 23:25" in d.payment.details["paid_at"]
-    assert Task.ASK_WAIT_TIME not in [c.task for c in calls]
+    assert calls[-1].task is Task.ASK_WAIT_TIME  # retest 18.12 п.2: the waiting time is asked with the buttons, never counted from the date in the file
 
 
 def test_the_approved_status_of_the_request():

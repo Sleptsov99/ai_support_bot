@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .catalog import never_escalates
 from .llm import Turn
 from .personas import Persona
 
@@ -108,6 +109,7 @@ class Dialogue:
     operator_joined: bool = False  # a live operator wrote in this chat: the bot stays silent
     closed: bool = False
     escalation_reason: str | None = None
+    language_info: dict = field(default_factory=dict)  # for the turn log: what the platform / model / alphabet said
     last_signal: str | None = None  # for logs / the demo panel
     account_number: str | None = None  # the user sent their account / ID number
     unknown_prompts: int = 0  # times the bot asked "what is your question?" without a topic (button ladder)
@@ -130,8 +132,15 @@ class Dialogue:
         return Issue(key=UNKNOWN_ISSUE)
 
     def switch_issue(self, key: str) -> Issue:
+        """Failures counted before the topic was known belong to the problem that is named now (live chat 28.12:
+        «operator please» counted without a topic was lost when the model called the next one a deposit). A topic
+        that never escalates (group D) does not take them: they wait for the real problem."""
         self.current = key
-        return self.issues.setdefault(key, Issue(key=key))
+        issue = self.issues.setdefault(key, Issue(key=key))
+        unknown = self.issues.get(UNKNOWN_ISSUE)
+        if unknown is not None and unknown.failures and key != UNKNOWN_ISSUE and not never_escalates(key):
+            issue.failures, unknown.failures = issue.failures + unknown.failures, 0
+        return issue
 
     def remember_sent(self, text: str) -> None:
         """Our own message as Consultant shows it: not mistaken for a live operator in the chat history."""

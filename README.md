@@ -338,10 +338,11 @@ DEEPSEEK_API_KEY=sk-... python scripts/try_cases.py 3      # только тре
 ### Боевой режим
 
 ```bash
-CONSULTANT_BOT_TOKEN=... ANTHROPIC_API_KEY=... KB_PATH=support_bot/data/kb.md \
+CONSULTANT_API_URL='https://host/chatbot/{token}/messages' CONSULTANT_BOT_TOKEN=... ANTHROPIC_API_KEY=... \
   uvicorn support_bot.app:create_app --factory --port 8000
 ```
 
+На сервере: сервис `live` в `docker-compose.yml`, подключение по шагам в `DEPLOY.md`.
 Webhook: `POST /webhook` (или `/webhook/<WEBHOOK_SECRET>`). Все переменные окружения с дефолтами описаны в
 шапке `support_bot/app.py`. Основные: модели `CLAUDE_ANALYZE_MODEL` / `CLAUDE_COMPOSE_MODEL` (по умолчанию
 `claude-opus-5-5`), `LLM_PROVIDER=deepseek` + `DEEPSEEK_API_KEY` (модель `deepseek-chat`), `PIVOT_LANGUAGES`, `PAYMENT_SILENCE_SECONDS` (0, выкл.), `BOT_MARKDOWN` (0), `CONTACT_MEMORY_HOURS` (0, выкл.),
@@ -386,7 +387,7 @@ Consultant --POST /webhook--> app.py --(200, пустое тело сразу)
      core/claude_llm.py + core/prompts.py (кешированный префикс: правила + KB + эталонные диалоги)
                                  |
                                  v
-              consultant/adapter.py -> consultant/client.py -> POST /bot/{token}/messages
+              consultant/adapter.py -> consultant/client.py -> POST CONSULTANT_API_URL
 ```
 
 Один ход:
@@ -412,7 +413,7 @@ Consultant --POST /webhook--> app.py --(200, пустое тело сразу)
 | 11 | Клик по категории даёт 5 подвопросов, клик по подвопросу считается вопросом; кнопки, предложенные моделью, работают как текст |
 | 12 | Ответ только из KB; фактчек чисел и ссылок |
 | 13 | «Позовите оператора» не эскалирует сразу, а считается неудачей в цикле; бот не обещает оператора и не показывает такие кнопки |
-| 14.3 | Группа A: L1 после 5 неудачных попыток по одной проблеме; счётчики по проблемам, возврат к теме продолжает счётчик |
+| 14.3 | Группа A: L1 после 5 неудачных попыток по одной проблеме; счётчики по проблемам, возврат к теме продолжает счётчик; попытки без темы переходят в первую названную проблему, просьба «оператора» без темы счёт не сбрасывает |
 | 14.4 | Группа B: время считает код по таймзоне гео, переспрос часа около 24 ч; < 24 ч: «в течение 24 часов» без точного часа, без эскалации; > 24 ч: сбор данных (≤ 4 вопроса), потом L1; 3 сообщения подряд без ответа о сроке: L1, молчание не повод (правки п.2) |
 | 14.5 | Группа D, приветствие и оффтоп никогда не эскалируют; жалобы и «скам» идут обычным циклом из 5 попыток (правки теста п.1); агрессия только тон |
 | 14.6 | Категория выше целевой доли эскалаций получает +2 попытки (скользящее окно, минимум 50 диалогов) |

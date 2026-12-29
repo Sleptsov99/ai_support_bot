@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from support_bot.core.llm import Task
 from support_bot.core.wallets import check_wallet, load_formats
 
 from .conftest import Harness
@@ -97,14 +98,12 @@ async def test_the_amount_of_the_words_and_of_the_receipt_differ_the_player_conf
     await h.send(msg("3 days already"))
     await h.send(msg("Etisalat Cash"), msg("5000 egp 8.12 2:55"), msg("01112345678"))
     await h.send(msg(media=photo("r")))
-    last = calls[-1]
-    assert last.missing_detail == "amount"
-    assert any("5000" in f and "500.00" in f for f in last.facts)
-    await h.send(msg("5000"))
+    # retest 18.12 п.1: the player is not asked which amount is right; the card has both and «amounts do not match»
+    assert all(c.task is not Task.COLLECT_PAYMENT_DETAILS or c.missing_detail != "amount" for c in calls)
     note = l1_note(h)
-    assert "amount: 5000 (confirmed by the client)" in note
-    assert "receipt_mismatch: amount: the client wrote «5000», the receipt shows 500.00" in note
-    assert "the client confirmed: 5000" in note
+    assert "confirmed by the client" not in note
+    assert "AMOUNTS DO NOT MATCH (суммы не совпадают): the client wrote «5000" in note
+    assert "the receipt shows 500.00" in note
 
 
 async def test_the_method_of_the_words_and_of_the_receipt_differ(h: Harness):
@@ -115,12 +114,10 @@ async def test_the_method_of_the_words_and_of_the_receipt_differ(h: Harness):
     await h.send(msg("3 days already"))
     await h.send(msg("Etisalat Cash"), msg("500 egp 8.12 2:55"), msg("01112345678"))
     await h.send(msg(media=photo("r")))
-    assert calls[-1].missing_detail == "method"
-    assert any("Etisalat" in f and "Vodafone" in f for f in calls[-1].facts)
-    await h.send(msg("Vodafone Cash"))
+    assert all(c.missing_detail != "method" for c in calls[-1:])  # retest 18.12 п.1: not asked, only noted
     note = l1_note(h)
-    assert "  method: Vodafone Cash\n" in note and "receipt_mismatch: method" in note
-    assert "the client confirmed: Vodafone Cash" in note
+    assert "  method: Etisalat Cash\n" in note and "METHODS DO NOT MATCH (методы не совпадают)" in note
+    assert "the receipt is from Vodafone Cash" in note
 
 
 # ---------------------------------------------------------------- п.1 / п.3 on 292 real files of the testers

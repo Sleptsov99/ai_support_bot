@@ -53,13 +53,21 @@ async def test_explicit_addiction_or_self_exclusion_goes_to_l1(h: Harness):
 
 # --------------------------------------------------- п.2 no answer about the time
 
-async def test_noise_while_waiting_for_time_escalates_only_after_three(h: Harness):
-    await h.send(set_chat(), msg("deposit not arrived"), msg("الو"), msg("?"))
-    assert "InvokeOperator" not in h.consultant.types()
-    last = h.llm.compose_calls[-1]
-    assert last.task is Task.ASK_WAIT_TIME and any("ONE short sentence" in f for f in last.facts)
-    assert buttons(h.consultant.for_chat("chat1")[-1]) == ["wait:lt2", "wait:2to24", "wait:gt24"]
-    await h.send(msg("??"))
+async def test_noise_while_waiting_for_time_escalates_only_after_five_different_questions(h: Harness):
+    # retest 18.12 п.2 (ТЗ п.13, 14.3): up to 5 questions about the time, never the same one twice in a row
+    hours, days = ["wait:lt2", "wait:2to24", "wait:gt24"], ["wait:today", "wait:yesterday", "wait:earlier"]
+    await h.send(set_chat(), msg("deposit not arrived"))
+    asked = [(buttons(h.consultant.for_chat("chat1")[-1]), h.llm.compose_calls[-1].facts)]
+    for noise in ("الو", "?", "??", "..."):
+        await h.send(msg(noise))
+        assert "InvokeOperator" not in h.consultant.types()
+        assert h.llm.compose_calls[-1].task is Task.ASK_WAIT_TIME
+        asked.append((buttons(h.consultant.for_chat("chat1")[-1]), h.llm.compose_calls[-1].facts))
+    assert [b for b, _ in asked] == [hours, hours, days, hours, hours]
+    assert any("why it matters" in f for f in asked[1][1]) and any("which DAY" in f or "on which DAY" in f
+                                                                    for f in asked[2][1])
+    assert all(asked[i] != asked[i + 1] for i in range(4))  # each question differs from the previous one
+    await h.send(msg("????"))
     assert h.consultant.types()[-1] == "InvokeOperator"
 
 

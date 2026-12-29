@@ -82,6 +82,12 @@ COMPLAINT = Category("complaint", "Complaint", (), group=EscalationGroup.COMPLAI
 BY_KEY: dict[str, Category] = {c.key: c for c in (*CATEGORIES, COMPLAINT)}
 
 
+def never_escalates(key: str) -> bool:
+    """Group D (partnership, rules...): operator requests there are answered by the bot, without a limit."""
+    cat = BY_KEY.get(key)
+    return cat is not None and cat.group is EscalationGroup.D
+
+
 def resolve_variant(variant_id: str) -> tuple[Category, str | None] | None:
     """Map a clicked variant id to (category, sub-question or None)."""
     parts = variant_id.split(":")

@@ -1,5 +1,5 @@
-"""16.12 (the choice after the retest of 11.12): an amount / date the server read with low certainty (only an extra
-OCR pass saw it, or several SMS on one screen) is shown to the player with Yes / No before it goes to the card."""
+"""16.12: an amount / date the server read with low certainty (only an extra OCR pass saw it, or several SMS on one
+screen). Retest 18.12 п.1: it is no longer shown to the player with Yes / No, only marked in the card."""
 from __future__ import annotations
 
 import datetime as dt
@@ -35,47 +35,18 @@ def photo() -> list[dict]:
     return [{"$type": "MediaPhoto", "id": "s", "mimeType": "image/png", "size": 10}]
 
 
-async def test_an_unsure_amount_is_shown_to_the_player_with_yes_no(h: Harness):
+async def test_an_unsure_amount_is_not_shown_to_the_player_any_more(h: Harness):
+    """Retest 18.12 п.1 replaced the check of 16.12: «¿Está bien así?» without saying what was read confused the
+    player. An unsure value is never shown to confirm; it goes to the card marked «read with low certainty» and the
+    player is asked for the amount as if it was not read (tests/test_retest_1812.py)."""
     wire_unsure(h, WAVE)
     calls = record(h)
     await h.send(set_chat(), msg("mon dépôt n'est pas arrivé", media=photo(), country="CI", language="fr"))
-    assert calls[-1].task is Task.CONFIRM_RECEIPT
-    assert any("2.000 FCFA" in f for f in calls[-1].facts)
-    assert buttons(h) == ["receipt:yes", "receipt:no"]
-    d = await h.dialogue()
-    assert d.awaiting == "receipt_check"
-
-    await h.send(msg(None, variant="receipt:yes", country="CI", language="fr"))
+    assert Task.CONFIRM_RECEIPT not in [c.task for c in calls]
+    assert buttons(h) == ["wait:lt2", "wait:2to24", "wait:gt24"]
     p = (await h.dialogue()).payment
-    assert p.details["amount"] == "2.000 FCFA (from the receipt, confirmed by the client)"
-    assert calls[-1].task is not Task.CONFIRM_RECEIPT
-
-
-async def test_no_drops_the_unsure_amount_and_it_is_asked_as_usual(h: Harness):
-    wire_unsure(h, WAVE)
-    calls = record(h)
-    await h.send(set_chat(), msg("mon dépôt n'est pas arrivé", media=photo(), country="CI", language="fr"))
-    await h.send(msg(None, variant="receipt:no", country="CI", language="fr"))
-    p = (await h.dialogue()).payment
-    assert "amount" not in p.details and "another amount" in p.details["receipt_check"]
-    assert p.details["paid_at"].startswith("8 sept. 2026")  # the sure date stays
-    assert calls[-1].task is Task.COLLECT_PAYMENT_DETAILS and "amount" in calls[-1].missing_detail
-
-
-async def test_typed_yes_and_typed_numbers_answer_the_check(h: Harness):
-    wire_unsure(h, WAVE)
-    await h.send(set_chat(), msg("mon dépôt n'est pas arrivé", media=photo(), country="CI", language="fr"))
-    await h.send(msg("oui", country="CI", language="fr"))
-    assert "confirmed by the client" in (await h.dialogue()).payment.details["amount"]
-
-
-async def test_the_check_is_asked_once(h: Harness):
-    wire_unsure(h, WAVE)
-    calls = record(h)
-    await h.send(set_chat(), msg("mon dépôt n'est pas arrivé", media=photo(), country="CI", language="fr"))
-    await h.send(msg("je ne sais pas", country="CI", language="fr"))
-    assert [c.task for c in calls].count(Task.CONFIRM_RECEIPT) == 1
-    assert "not confirmed" in (await h.dialogue()).payment.details["amount"]
+    assert "amount" not in p.details and p.details["paid_at"].startswith("8 sept. 2026")  # the sure date stays
+    assert (await h.dialogue()).awaiting == "wait_time"
 
 
 async def test_a_sure_reading_is_not_asked(h: Harness):

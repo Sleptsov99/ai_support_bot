@@ -278,8 +278,9 @@ async def test_ambiguous_yesterday_is_clarified_once(h: Harness):
 
 
 async def test_payment_user_does_not_answer_wait_question_escalates(h: Harness):
-    # test review п.2: only after 3 messages in a row without an answer about the time
-    await h.send(set_chat(), msg("deposit not arrived"), msg("call operator"), msg("operator!!!"))
+    # retest 18.12 п.2: only after 5 questions in a row without an answer about the time
+    await h.send(set_chat(), msg("deposit not arrived"), msg("call operator"), msg("operator!!!"), msg("operator"),
+                 msg("operator please"))
     assert "InvokeOperator" not in h.consultant.types()
     await h.send(msg("OPERATOR"))
     assert h.consultant.types()[-1] == "InvokeOperator"

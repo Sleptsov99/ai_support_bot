@@ -25,13 +25,17 @@ import logging
 import time
 from collections import defaultdict
 
-from .consultant.adapter import to_incoming, to_reactions
+from .consultant.adapter import simpler, to_incoming, to_reactions
 from .consultant.client import ChatForbidden, ConsultantClient, ConsultantError
 from .consultant.models import (
+    BotMessage,
+    BotReplyMessage,
     ClientMessage,
     Event,
+    InvokeOperator,
     PingActivity,
     PongActivity,
+    Reaction,
     SetChat,
     UnknownEvent,
     UnsetChat,
@@ -61,6 +65,7 @@ class Dispatcher:
         debounce_seconds: float = 0.0,
         fragment_debounce_seconds: float | None = None,
         fetch_history: bool = False,
+        greeting_wait: float = 0.0,
         tag_map: dict[str, list[int]] | None = None,
     ):
         self.engine = engine
@@ -68,7 +73,9 @@ class Dispatcher:
         self.debounce = debounce_seconds
         self.fragment_debounce = debounce_seconds if fragment_debounce_seconds is None else fragment_debounce_seconds
         self.fetch_history = fetch_history
+        self.greeting_wait = greeting_wait
         self.tag_map = tag_map or {}
+        self._pinged = False
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._pending: dict[str, list[IncomingMessage]] = {}  # received, not answered yet
         self._gen: dict[str, int] = defaultdict(int)  # +1 on every new message of the chat
@@ -82,6 +89,11 @@ class Dispatcher:
 
     def submit(self, event: Event) -> None:
         """Called from the webhook handler; never blocks."""
+        if not isinstance(event, (PingActivity, UnknownEvent)):
+            log.info("event %s chat %s", event.type_, event.chat_id)
+        elif isinstance(event, PingActivity) and not self._pinged:
+            self._pinged = True
+            log.info("event PingActivity: Consultant reaches the webhook (next pings are not logged)")
         if isinstance(event, PingActivity):
             self._spawn(self._pong())
         elif isinstance(event, SetChat):
@@ -139,7 +151,13 @@ class Dispatcher:
 
     async def _set_chat(self, ev: SetChat) -> None:
         stats, started = begin_turn(), time.monotonic()
-        outcome = await self.engine.start_dialogue(ev.chat_id, ev.conversation_id)
+        # Consultant adds the bot after the player's first message and sends that message right after SetChat (13 ms,
+        # log of 28.12): a short wait gives the greeting its language
+        until = started + self.greeting_wait
+        while not self._pending.get(ev.chat_id) and time.monotonic() < until:
+            await asyncio.sleep(0.02)
+        outcome = await self.engine.start_dialogue(ev.chat_id, ev.conversation_id,
+                                                   list(self._pending.get(ev.chat_id, ())))
         await self._send(ev.chat_id, outcome)
         await self._record("start", ev.chat_id, outcome, stats, started)
 
@@ -252,6 +270,7 @@ class Dispatcher:
                 "chat_id": chat,
                 "messages": len(msgs or ()),
                 "language": d.language if d else None,
+                "language_info": d.language_info if d and msgs else None,
                 "country": d.country if d else None,
                 "topic": d.issue.category if d and d.current else None,
                 "signal": d.last_signal if d else None,
@@ -283,7 +302,7 @@ class Dispatcher:
     async def _send(self, chat: str, outcome: Outcome) -> None:
         for reaction in to_reactions(chat, outcome.actions, self.tag_map):
             try:
-                await self.client.send(reaction)
+                await self._send_one(chat, reaction)
             except ChatForbidden:
                 log.warning("chat %s: Consultant returned 403, bot can no longer write there", chat)
                 await self.engine.mark_unreachable(chat)
@@ -291,3 +310,39 @@ class Dispatcher:
             except ConsultantError as exc:  # 400 on one reaction: still send the rest (the hand-off above all)
                 log.error("chat %s: Consultant rejected %s: %s", chat, type(reaction).__name__, exc)
                 MONITOR.error("consultant", f"{type(reaction).__name__}: {exc}", chat)
+                if exc.status == 400 and isinstance(reaction, (BotMessage, BotReplyMessage)) and not any(
+                        isinstance(a, HandOff) for a in outcome.actions):
+                    await self._give_up(chat)
+                    return
+
+    async def _send_one(self, chat: str, reaction: Reaction) -> None:
+        """An answer rejected by the validation (400) is sent again in a plainer form."""
+        try:
+            await self.client.send(reaction)
+            return
+        except ConsultantError as exc:
+            if exc.status != 400:
+                raise
+            error = exc
+        for plain in simpler(reaction):
+            try:
+                await self.client.send(plain)
+            except ConsultantError as exc:
+                if exc.status != 400:
+                    raise
+                continue
+            log.error("chat %s: Consultant rejected %s, sent as a plain %s%s: %s", chat, type(reaction).__name__,
+                      type(plain).__name__, "" if plain.reply_markup else " without buttons", error)
+            MONITOR.error("consultant", f"{type(reaction).__name__} sent in a plainer form: {error}", chat)
+            return
+        raise error
+
+    async def _give_up(self, chat: str) -> None:
+        """No form of the answer is accepted: an operator is better than silence."""
+        log.error("chat %s: no answer could be delivered, calling an operator", chat)
+        try:
+            await self.client.send(InvokeOperator(chat_id=chat))
+        except ConsultantError as exc:
+            log.error("chat %s: could not call an operator: %s", chat, exc)
+            return
+        await self.engine.mark_unreachable(chat)

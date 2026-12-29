@@ -294,7 +294,8 @@ async def test_receipt_with_the_caption_deposit_not_arrived_asks_nothing_it_show
     calls = record(h)
     await h.send(set_chat(), msg("deposit did not arrive", media=photo("s1")))
     d = await h.dialogue()
-    assert calls[-1].task is Task.PAYMENT_WITHIN_NORM  # the time came from the receipt: no "how long ago?"
+    # retest 18.12 п.2: the waiting time is asked with the buttons even with the date on the receipt
+    assert calls[-1].task is Task.ASK_WAIT_TIME
     assert d.payment.details["method"] == "Vodafone Cash" and "750" in d.payment.details["amount"]
     assert "9:27 PM" in d.payment.details["paid_at"] and d.payment.details["receipt"].startswith("received")
 
@@ -304,6 +305,7 @@ async def test_over_24h_receipt_leaves_only_the_missing_questions(h: Harness):
     wire(h, s1=STATUS_BAR)
     calls = record(h)
     await h.send(set_chat(), msg("deposit did not arrive", media=photo("s1")))
+    await h.send(msg(None, variant="wait:gt24"))
     asked = [c.missing_detail for c in calls if c.task is Task.COLLECT_PAYMENT_DETAILS]
     assert asked == ["wallet"]  # method, amount, date and time and the receipt are known
 
